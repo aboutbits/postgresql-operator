@@ -16,6 +16,7 @@ import org.jspecify.annotations.Nullable;
 import java.util.Collections;
 import java.util.HashMap;
 import java.util.LinkedHashMap;
+import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
@@ -87,6 +88,18 @@ public class GrantService {
             PG_PROC.PROARGTYPES
     );
 
+    /// The name of the role that granted a privilege, quoted as necessary, so that it is valid SQL in `SET ROLE`.
+    private static final Field<String> GRANTOR_NAME = field(
+            // language=SQL
+            "pg_catalog.quote_ident({0})",
+            SQLDataType.VARCHAR,
+            Routines.pgGetUserbyid(ACLEXPLODE.GRANTOR)
+    );
+
+    /// One ACL entry of the `role`: the object key, the privilege, and the name of the role that granted it.
+    private record CurrentPrivilege(String object, Privilege privilege, String grantor) {
+    }
+
     /// Whether the `role` and, when set, the `schema` exist, found by their exact names.
     public boolean roleAndSchemaExist(
             DSLContext tx,
@@ -119,17 +132,49 @@ public class GrantService {
             DSLContext tx,
             GrantSpec spec
     ) {
+        return fetchCurrentPrivileges(tx, spec)
+                .stream()
+                .collect(Collectors.groupingBy(
+                        CurrentPrivilege::object,
+                        Collectors.mapping(CurrentPrivilege::privilege, Collectors.toUnmodifiableSet())
+                ));
+    }
+
+    /// The roles that granted the current privileges of the `role`, per object and privilege.
+    /// PostgreSQL revokes a privilege only as the role that granted it.
+    ///
+    /// @return a map with the same keys as [#determineCurrentObjectPrivileges], and per privilege the names of its grantors
+    public Map<String, Map<Privilege, Set<String>>> determineCurrentObjectPrivilegeGrantors(
+            DSLContext tx,
+            GrantSpec spec
+    ) {
+        return fetchCurrentPrivileges(tx, spec)
+                .stream()
+                .collect(Collectors.groupingBy(
+                        CurrentPrivilege::object,
+                        Collectors.groupingBy(
+                                CurrentPrivilege::privilege,
+                                Collectors.mapping(CurrentPrivilege::grantor, Collectors.toUnmodifiableSet())
+                        )
+                ));
+    }
+
+    private static List<CurrentPrivilege> fetchCurrentPrivileges(
+            DSLContext tx,
+            GrantSpec spec
+    ) {
         var database = spec.getDatabase();
         var role = spec.getRole();
         var schema = spec.getSchema();
 
         var objectType = spec.getObjectType();
 
-        var currentObjectPrivileges = switch (objectType) {
+        return switch (objectType) {
             /*
              * select
              *   d.datname,
-             *   a.privilege_type
+             *   a.privilege_type,
+             *   quote_ident(pg_get_userbyid(a.grantor))
              * from pg_catalog.pg_database d
              * cross join aclexplode(d.datacl) a
              * where
@@ -140,7 +185,8 @@ public class GrantService {
             case DATABASE -> tx
                     .select(
                             PG_DATABASE.DATNAME,
-                            ACLEXPLODE.PRIVILEGE_TYPE
+                            ACLEXPLODE.PRIVILEGE_TYPE,
+                            GRANTOR_NAME
                     )
                     .from(PG_DATABASE)
                     .crossJoin(Routines.aclexplode(PG_DATABASE.DATACL))
@@ -150,14 +196,16 @@ public class GrantService {
                             // The privileges of the owner on its own object are not managed by a Grant
                             ACLEXPLODE.GRANTEE.ne(PG_DATABASE.DATDBA)
                     )
-                    .fetchGroups(
-                            PG_DATABASE.DATNAME,
-                            r -> r.get(ACLEXPLODE.PRIVILEGE_TYPE, Privilege.class)
-                    );
+                    .fetch(r -> new CurrentPrivilege(
+                            r.get(PG_DATABASE.DATNAME),
+                            r.get(ACLEXPLODE.PRIVILEGE_TYPE, Privilege.class),
+                            r.get(GRANTOR_NAME)
+                    ));
             /*
              * select
              *   s.nspname,
-             *   a.privilege_type
+             *   a.privilege_type,
+             *   quote_ident(pg_get_userbyid(a.grantor))
              * from pg_catalog.pg_namespace s
              * cross join aclexplode(s.nspacl) a
              * where
@@ -168,7 +216,8 @@ public class GrantService {
             case SCHEMA -> tx
                     .select(
                             PG_NAMESPACE.NSPNAME,
-                            ACLEXPLODE.PRIVILEGE_TYPE
+                            ACLEXPLODE.PRIVILEGE_TYPE,
+                            GRANTOR_NAME
                     )
                     .from(PG_NAMESPACE)
                     .crossJoin(Routines.aclexplode(PG_NAMESPACE.NSPACL))
@@ -178,15 +227,17 @@ public class GrantService {
                             // The privileges of the owner on its own object are not managed by a Grant
                             ACLEXPLODE.GRANTEE.ne(PG_NAMESPACE.NSPOWNER)
                     )
-                    .fetchGroups(
-                            PG_NAMESPACE.NSPNAME,
-                            r -> r.get(ACLEXPLODE.PRIVILEGE_TYPE, Privilege.class)
-                    );
+                    .fetch(r -> new CurrentPrivilege(
+                            r.get(PG_NAMESPACE.NSPNAME),
+                            r.get(ACLEXPLODE.PRIVILEGE_TYPE, Privilege.class),
+                            r.get(GRANTOR_NAME)
+                    ));
 
             /*
              * select
              *   c.relname,
-             *   a.privilege_type
+             *   a.privilege_type,
+             *   quote_ident(pg_get_userbyid(a.grantor))
              * from pg_catalog.pg_class c
              * cross join aclexplode(c.relacl) a
              * where
@@ -198,7 +249,8 @@ public class GrantService {
             case TABLE -> tx
                     .select(
                             PG_CLASS.RELNAME,
-                            ACLEXPLODE.PRIVILEGE_TYPE
+                            ACLEXPLODE.PRIVILEGE_TYPE,
+                            GRANTOR_NAME
                     )
                     .from(PG_CLASS)
                     .crossJoin(Routines.aclexplode(PG_CLASS.RELACL))
@@ -216,14 +268,16 @@ public class GrantService {
                             // The privileges of the owner on its own object are not managed by a Grant
                             ACLEXPLODE.GRANTEE.ne(PG_CLASS.RELOWNER)
                     )
-                    .fetchGroups(
-                            PG_CLASS.RELNAME,
-                            r -> r.get(ACLEXPLODE.PRIVILEGE_TYPE, Privilege.class)
-                    );
+                    .fetch(r -> new CurrentPrivilege(
+                            r.get(PG_CLASS.RELNAME),
+                            r.get(ACLEXPLODE.PRIVILEGE_TYPE, Privilege.class),
+                            r.get(GRANTOR_NAME)
+                    ));
             /*
              * select
              *   c.relname,
-             *   a.privilege_type
+             *   a.privilege_type,
+             *   quote_ident(pg_get_userbyid(a.grantor))
              * from pg_catalog.pg_class c
              * cross join aclexplode(c.relacl) a
              * where
@@ -235,7 +289,8 @@ public class GrantService {
             case SEQUENCE -> tx
                     .select(
                             PG_CLASS.RELNAME,
-                            ACLEXPLODE.PRIVILEGE_TYPE
+                            ACLEXPLODE.PRIVILEGE_TYPE,
+                            GRANTOR_NAME
                     )
                     .from(PG_CLASS)
                     .crossJoin(Routines.aclexplode(PG_CLASS.RELACL))
@@ -249,14 +304,16 @@ public class GrantService {
                             // The privileges of the owner on its own object are not managed by a Grant
                             ACLEXPLODE.GRANTEE.ne(PG_CLASS.RELOWNER)
                     )
-                    .fetchGroups(
-                            PG_CLASS.RELNAME,
-                            r -> r.get(ACLEXPLODE.PRIVILEGE_TYPE, Privilege.class)
-                    );
+                    .fetch(r -> new CurrentPrivilege(
+                            r.get(PG_CLASS.RELNAME),
+                            r.get(ACLEXPLODE.PRIVILEGE_TYPE, Privilege.class),
+                            r.get(GRANTOR_NAME)
+                    ));
             /*
              * select
              *   p.pronamespace::regnamespace::text || '.' || quote_ident(p.proname) || '(' || oidvectortypes(p.proargtypes) || ')',
-             *   a.privilege_type
+             *   a.privilege_type,
+             *   quote_ident(pg_get_userbyid(a.grantor))
              * from pg_catalog.pg_proc p
              * cross join aclexplode(p.proacl) a
              * where
@@ -267,7 +324,8 @@ public class GrantService {
             case ROUTINE -> tx
                     .select(
                             ROUTINE_KEY,
-                            ACLEXPLODE.PRIVILEGE_TYPE
+                            ACLEXPLODE.PRIVILEGE_TYPE,
+                            GRANTOR_NAME
                     )
                     .from(PG_PROC)
                     .crossJoin(Routines.aclexplode(PG_PROC.PROACL))
@@ -277,14 +335,16 @@ public class GrantService {
                             // The privileges of the owner on its own object are not managed by a Grant
                             ACLEXPLODE.GRANTEE.ne(PG_PROC.PROOWNER)
                     )
-                    .fetchGroups(
-                            ROUTINE_KEY,
-                            r -> r.get(ACLEXPLODE.PRIVILEGE_TYPE, Privilege.class)
-                    );
+                    .fetch(r -> new CurrentPrivilege(
+                            r.get(ROUTINE_KEY),
+                            r.get(ACLEXPLODE.PRIVILEGE_TYPE, Privilege.class),
+                            r.get(GRANTOR_NAME)
+                    ));
             /*
              * select
              *   t.typname,
-             *   a.privilege_type
+             *   a.privilege_type,
+             *   quote_ident(pg_get_userbyid(a.grantor))
              * from pg_catalog.pg_type t
              * cross join aclexplode(t.typacl) a
              * where
@@ -303,7 +363,8 @@ public class GrantService {
             case TYPE -> tx
                     .select(
                             PG_TYPE.TYPNAME,
-                            ACLEXPLODE.PRIVILEGE_TYPE
+                            ACLEXPLODE.PRIVILEGE_TYPE,
+                            GRANTOR_NAME
                     )
                     .from(PG_TYPE)
                     .crossJoin(Routines.aclexplode(PG_TYPE.TYPACL))
@@ -314,18 +375,12 @@ public class GrantService {
                             // The privileges of the owner on its own object are not managed by a Grant
                             ACLEXPLODE.GRANTEE.ne(PG_TYPE.TYPOWNER)
                     )
-                    .fetchGroups(
-                            PG_TYPE.TYPNAME,
-                            r -> r.get(ACLEXPLODE.PRIVILEGE_TYPE, Privilege.class)
-                    );
+                    .fetch(r -> new CurrentPrivilege(
+                            r.get(PG_TYPE.TYPNAME),
+                            r.get(ACLEXPLODE.PRIVILEGE_TYPE, Privilege.class),
+                            r.get(GRANTOR_NAME)
+                    ));
         };
-
-        return currentObjectPrivileges.entrySet()
-                .stream()
-                .collect(Collectors.toMap(
-                        Map.Entry::getKey,
-                        entry -> Set.copyOf(entry.getValue())
-                ));
     }
 
     /// Determines the database `objects` existence, and if it exists, the ownership

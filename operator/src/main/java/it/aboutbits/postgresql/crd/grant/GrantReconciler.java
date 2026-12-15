@@ -16,10 +16,14 @@ import lombok.extern.slf4j.Slf4j;
 import org.jooq.DSLContext;
 import org.jspecify.annotations.NullMarked;
 
+import java.io.Serial;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.Collections;
+import java.util.HashMap;
 import java.util.HashSet;
+import java.util.List;
+import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
 import java.util.function.Function;
@@ -31,6 +35,12 @@ import java.util.stream.Collectors;
 public class GrantReconciler
         extends BaseReconciler<Grant, CRStatus>
         implements Reconciler<Grant>, Cleaner<Grant> {
+    /// The status of a resource must stay small enough for Kubernetes, and a [Grant] with empty `objects` can fail on
+    /// every object of a large schema.
+    private static final int MAX_NOT_APPLIED_LINES_IN_MESSAGE = 100;
+
+    private static final String NOT_APPLIED_MESSAGE = "Could not apply the listed privileges, so no grant or revoke of this Grant was applied. PostgreSQL grants a privilege only as a role that holds it with the grant option, such as the owner of the object, and a revoke removes only the grants of that role";
+
     private final GrantService grantService;
 
     private final KubernetesClient kubernetesClient;
@@ -111,6 +121,16 @@ public class GrantReconciler
                             status
                     )
             );
+        } catch (PrivilegesNotAppliedException e) {
+            // An error that the user must fix, not a failure of the operator, so no stack trace
+            setErrorPhase(
+                    resource,
+                    status,
+                    e.getMessage()
+            );
+
+            return UpdateControl.patchStatus(resource)
+                    .rescheduleAfter(Duration.ofSeconds(60));
         } catch (RuntimeException e) {
             return handleError(
                     resource,
@@ -195,9 +215,27 @@ public class GrantReconciler
                             privileges
                     );
                 }
+
+                assertPrivilegesApplied(tx, resource, Map.of(), currentObjectPrivileges);
             });
 
             return DeleteControl.defaultDelete();
+        } catch (PrivilegesNotAppliedException e) {
+            // An error that the user must fix, not a failure of the operator, so no stack trace
+            log.warn(
+                    "Failed to delete Grant [resource={}/{}, status.phase={}, message={}]",
+                    namespace,
+                    name,
+                    status.getPhase(),
+                    e.getMessage()
+            );
+
+            status.setMessage("Deletion failed: %s".formatted(e.getMessage()));
+
+            context.getClient().resource(resource).patchStatus();
+
+            return DeleteControl.noFinalizerRemoval()
+                    .rescheduleAfter(Duration.ofSeconds(60));
         } catch (RuntimeException e) {
             log.error(
                     "Failed to delete Grant [resource={}/{}, status.phase={}]",
@@ -214,6 +252,117 @@ public class GrantReconciler
             return DeleteControl.noFinalizerRemoval()
                     .rescheduleAfter(Duration.ofSeconds(60));
         }
+    }
+
+    /// Fails when PostgreSQL did not apply a grant or a revoke, so that the transaction rolls back all statements of
+    /// this pass, and the resource goes to the error status or keeps its finalizer.
+    private void assertPrivilegesApplied(
+            DSLContext tx,
+            Grant resource,
+            Map<String, Set<Privilege>> grantedPrivileges,
+            Map<String, Set<Privilege>> revokedPrivileges
+    ) {
+        var notAppliedPrivileges = determineNotAppliedPrivileges(
+                tx,
+                resource.getSpec(),
+                grantedPrivileges,
+                revokedPrivileges
+        );
+
+        if (notAppliedPrivileges.isEmpty()) {
+            return;
+        }
+
+        var namespace = resource.getMetadata().getNamespace();
+        var name = resource.getMetadata().getName();
+        var notShownCount = notAppliedPrivileges.size() - MAX_NOT_APPLIED_LINES_IN_MESSAGE;
+
+        if (notShownCount > 0) {
+            // The message lists only the first lines, so the log keeps all of them
+            log.warn(
+                    "Could not apply the privileges of Grant [resource={}/{}]\n  • {}",
+                    namespace,
+                    name,
+                    String.join("\n  • ", notAppliedPrivileges)
+            );
+        }
+
+        throw new PrivilegesNotAppliedException("%s [resource=%s/%s]%n  • %s%s".formatted(
+                NOT_APPLIED_MESSAGE,
+                namespace,
+                name,
+                String.join("\n  • ", notAppliedPrivileges.subList(0, Math.min(notAppliedPrivileges.size(), MAX_NOT_APPLIED_LINES_IN_MESSAGE))),
+                notShownCount > 0 ? "%n  and %d more, see the log of the operator".formatted(notShownCount) : ""
+        ));
+    }
+
+    /// PostgreSQL grants and revokes a privilege only as its grantor. An admin that is neither the owner, a superuser,
+    /// nor inherits the privileges of a role that holds the privilege with the grant option, such as the owner, acts
+    /// as itself, and when it holds the privilege without the grant option, PostgreSQL changes nothing and only warns.
+    /// A privilege that another role granted stays after a revoke.
+    ///
+    /// @param grantedPrivileges the privileges per object that the grant statements asked PostgreSQL to give
+    /// @param revokedPrivileges the privileges per object that the revoke statements asked PostgreSQL to take away
+    /// @return one line per object with the privileges that PostgreSQL did not grant or did not revoke, and the
+    /// grantors of the ones that stay, sorted
+    private List<String> determineNotAppliedPrivileges(
+            DSLContext tx,
+            GrantSpec spec,
+            Map<String, Set<Privilege>> grantedPrivileges,
+            Map<String, Set<Privilege>> revokedPrivileges
+    ) {
+        if (grantedPrivileges.isEmpty() && revokedPrivileges.isEmpty()) {
+            return List.of();
+        }
+
+        var grantorsAfterStatements = grantService.determineCurrentObjectPrivilegeGrantors(tx, spec);
+        // Per object, the parts of its bullet; an object can have a grant and a revoke in the same pass
+        var notAppliedPrivileges = HashMap.<String, List<String>>newHashMap(grantedPrivileges.size() + revokedPrivileges.size());
+
+        grantedPrivileges.forEach((object, privileges) -> {
+            var currentPrivileges = grantorsAfterStatements.getOrDefault(object, Map.of());
+            var missingPrivileges = privileges.stream()
+                    .filter(privilege -> !currentPrivileges.containsKey(privilege))
+                    .sorted()
+                    .toList();
+
+            if (!missingPrivileges.isEmpty()) {
+                notAppliedPrivileges.computeIfAbsent(object, _ -> new ArrayList<>(2))
+                        .add("not granted %s".formatted(missingPrivileges));
+            }
+        });
+
+        revokedPrivileges.forEach((object, privileges) -> {
+            var currentPrivileges = grantorsAfterStatements.getOrDefault(object, Map.of());
+            var remainingPrivileges = privileges.stream()
+                    .filter(currentPrivileges::containsKey)
+                    .sorted()
+                    .toList();
+
+            if (!remainingPrivileges.isEmpty()) {
+                var remainingPrivilegesWithGrantors = remainingPrivileges.stream()
+                        .map(privilege -> "%s (granted by %s)".formatted(
+                                privilege,
+                                String.join(", ", currentPrivileges.getOrDefault(privilege, Set.of())
+                                        .stream()
+                                        .sorted()
+                                        .toList())
+                        ))
+                        .toList();
+
+                notAppliedPrivileges.computeIfAbsent(object, _ -> new ArrayList<>(2))
+                        .add("not revoked %s".formatted(String.join(", ", remainingPrivilegesWithGrantors)));
+            }
+        });
+
+        return notAppliedPrivileges.entrySet()
+                .stream()
+                .map(entry -> "%s: %s".formatted(
+                        grantService.displayName(tx, spec, entry.getKey()),
+                        String.join(", ", entry.getValue())
+                ))
+                .sorted()
+                .toList();
     }
 
     @Override
@@ -334,8 +483,8 @@ public class GrantReconciler
                     .rescheduleAfter(Duration.ofSeconds(60));
         }
 
-        // Whether any grant or revoke statement changes a privilege, only used for the log
-        var updated = false;
+        var revokedPrivileges = HashMap.<String, Set<Privilege>>newHashMap(currentObjectPrivileges.size());
+        var grantedPrivileges = HashMap.<String, Set<Privilege>>newHashMap(processObjects.size());
 
         // 1. Reconcile objects explicitly listed in the Spec (processObjects).
         // We know these are NOT owned (filtered above) and ARE in the spec.
@@ -353,8 +502,7 @@ public class GrantReconciler
                         object,
                         privilegesToRevoke
                 );
-
-                updated = true;
+                revokedPrivileges.put(object, privilegesToRevoke);
             }
 
             // If we are not in the "ALL" mode (objects is not empty), do explicit grants
@@ -371,8 +519,7 @@ public class GrantReconciler
                             object,
                             privilegesToGrant
                     );
-
-                    updated = true;
+                    grantedPrivileges.put(object, privilegesToGrant);
                 }
             }
         }
@@ -387,10 +534,14 @@ public class GrantReconciler
 
             // The bulk grant changes something only if a non-owned object misses an expected privilege
             if (executed) {
-                updated |= processObjects.stream()
-                        .anyMatch(object -> !currentObjectPrivileges.getOrDefault(object, Set.of())
-                                .containsAll(expectedPrivileges)
-                        );
+                for (var object : processObjects) {
+                    var privilegesToGrant = new HashSet<>(expectedPrivileges);
+                    privilegesToGrant.removeAll(currentObjectPrivileges.getOrDefault(object, Set.of()));
+
+                    if (!privilegesToGrant.isEmpty()) {
+                        grantedPrivileges.put(object, privilegesToGrant);
+                    }
+                }
             }
         }
 
@@ -417,12 +568,13 @@ public class GrantReconciler
                         object,
                         privilegesToRevoke
                 );
-
-                updated = true;
+                revokedPrivileges.put(object, privilegesToRevoke);
             }
         }
 
-        if (updated) {
+        assertPrivilegesApplied(tx, resource, grantedPrivileges, revokedPrivileges);
+
+        if (!grantedPrivileges.isEmpty() || !revokedPrivileges.isEmpty()) {
             log.info(
                     "Updating Grant [resource={}/{}]",
                     namespace,
@@ -450,5 +602,20 @@ public class GrantReconciler
                 .setMessage(message);
 
         return UpdateControl.patchStatus(resource);
+    }
+
+    private static final class PrivilegesNotAppliedException extends IllegalStateException {
+        @Serial
+        private static final long serialVersionUID = 1L;
+
+        private PrivilegesNotAppliedException(String message) {
+            super(message);
+        }
+
+        /// The message of the constructor, never `null`.
+        @Override
+        public String getMessage() {
+            return Objects.requireNonNull(super.getMessage());
+        }
     }
 }

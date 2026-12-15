@@ -2,6 +2,9 @@ package it.aboutbits.postgresql.crd.grant;
 
 import io.fabric8.kubernetes.client.KubernetesClient;
 import io.fabric8.kubernetes.client.KubernetesClientException;
+import io.fabric8.kubernetes.client.dsl.Resource;
+import io.fabric8.kubernetes.client.dsl.base.PatchContext;
+import io.fabric8.kubernetes.client.dsl.base.PatchType;
 import io.quarkus.test.junit.QuarkusTest;
 import io.quarkus.test.junit.condition.EnabledIfConfig;
 import it.aboutbits.postgresql._support.testdata.base.TestUtil;
@@ -15,6 +18,7 @@ import it.aboutbits.postgresql.crd.clusterconnection.ClusterConnection;
 import lombok.RequiredArgsConstructor;
 import org.eclipse.microprofile.config.ConfigProvider;
 import org.jooq.DSLContext;
+import org.jooq.Name;
 import org.jooq.QueryPart;
 import org.jooq.SQLDialect;
 import org.jooq.impl.SQLDataType;
@@ -28,6 +32,8 @@ import org.junit.jupiter.params.provider.EnumSource;
 import org.junit.jupiter.params.provider.MethodSource;
 import org.junit.jupiter.params.provider.ValueSource;
 
+import java.net.HttpURLConnection;
+import java.time.Duration;
 import java.time.OffsetDateTime;
 import java.time.ZoneOffset;
 import java.util.List;
@@ -41,6 +47,7 @@ import java.util.stream.Stream;
 import static it.aboutbits.postgresql.core.Privilege.CONNECT;
 import static it.aboutbits.postgresql.core.Privilege.CREATE;
 import static it.aboutbits.postgresql.core.Privilege.EXECUTE;
+import static it.aboutbits.postgresql.core.Privilege.INSERT;
 import static it.aboutbits.postgresql.core.Privilege.MAINTAIN;
 import static it.aboutbits.postgresql.core.Privilege.SELECT;
 import static it.aboutbits.postgresql.core.Privilege.USAGE;
@@ -53,6 +60,7 @@ import static it.aboutbits.postgresql.crd.grant.GrantObjectType.TABLE;
 import static it.aboutbits.postgresql.crd.grant.GrantObjectType.TYPE;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatExceptionOfType;
+import static org.awaitility.Awaitility.await;
 import static org.jooq.impl.DSL.quotedName;
 import static org.jooq.impl.DSL.using;
 import static org.jooq.impl.DSL.val;
@@ -61,6 +69,11 @@ import static org.jooq.impl.DSL.val;
 @RequiredArgsConstructor
 @NullMarked
 class GrantReconcilerTest {
+    private static final String NON_OWNER_ADMIN_ROLE = "test_grant_non_owner_admin";
+    private static final String NON_OWNER_ADMIN_PASSWORD = "test-grant-non-owner-admin-password";
+    private static final String GRANTOR_ROLE = "test_grant_grantor";
+    private static final String SECOND_GRANTOR_ROLE = "test_grant_grantor_2";
+
     private static final String EXACT_ROLE = "Exact_Name_Role";
     private static final String EXACT_ROLE_TWIN = "exact_name_role";
 
@@ -2468,6 +2481,658 @@ class GrantReconcilerTest {
     }
 
     @Nested
+    class AppliedPrivilegesTests {
+        @Test
+        @DisplayName("Should reconcile to ERROR when the admin cannot grant on a routine of another owner to a named role")
+        void errorWhenAdminCannotGrantToRole() {
+            // given
+            var clusterConnectionMain = given.one()
+                    .clusterConnection()
+                    .returnFirst();
+
+            var database = given.one()
+                    .database()
+                    .withClusterConnectionName(clusterConnectionMain.getMetadata().getName())
+                    .withReclaimPolicy(DELETE)
+                    .returnFirst();
+
+            var clusterConnectionDb = given.one()
+                    .clusterConnection()
+                    .withDatabase(database.getSpec().getName())
+                    .returnFirst();
+
+            var schema = given.one()
+                    .schema()
+                    .withClusterConnectionName(clusterConnectionDb.getMetadata().getName())
+                    .withDatabase(database.getSpec().getName())
+                    .withReclaimPolicy(DELETE)
+                    .returnFirst();
+
+            var role = given.one()
+                    .role()
+                    .withClusterConnectionName(clusterConnectionMain.getMetadata().getName())
+                    .returnFirst();
+
+            var databaseName = database.getSpec().getName();
+            var schemaName = schema.getSpec().getName();
+            var schemaQuoted = quotedName(schemaName);
+
+            var routineKey = routineKey(schemaName, "calc()");
+
+            var adminConnection = givenNonOwnerAdminConnection(clusterConnectionMain, clusterConnectionDb, databaseName, schemaQuoted);
+
+            var grantName = "test-grant-not-granted-to-role";
+            var grants = kubernetesClient.resources(Grant.class)
+                    .withName(grantName);
+
+            // The routine is owned by the superuser; the admin holds EXECUTE only through PUBLIC, without the grant option
+            execute(clusterConnectionDb, databaseName, "create function {0}.calc() returns integer language sql as 'select 1'", schemaQuoted);
+
+            try {
+                // when
+                var grant = given.one()
+                        .grant()
+                        .withName(grantName)
+                        .withClusterConnectionName(adminConnection.getMetadata().getName())
+                        .withDatabase(databaseName)
+                        .withSchema(schemaName)
+                        .withRole(role.getSpec().getName())
+                        .withObjectType(ROUTINE)
+                        .withObjects("calc")
+                        .withPrivileges(EXECUTE)
+                        .returnFirst();
+
+                // then
+                assertThat(grant)
+                        .isNotNull()
+                        .extracting(Grant::getStatus)
+                        .satisfies(status -> {
+                            assertThat(status.getPhase()).isEqualTo(CRPhase.ERROR);
+                            assertThat(status.getMessage())
+                                    .startsWith("Could not apply the listed privileges")
+                                    .contains("[resource=%s/%s]".formatted(
+                                            grant.getMetadata().getNamespace(),
+                                            grant.getMetadata().getName()
+                                    ))
+                                    .contains("%s: not granted [EXECUTE]".formatted(routineKey));
+                        });
+
+                assertThatNoPrivileges(clusterConnectionDb, grant, routineKey);
+            } finally {
+                // cleanup: delete the Grant while its admin can still read the schema
+                grants.withTimeout(5, TimeUnit.SECONDS).delete();
+                execute(clusterConnectionDb, databaseName, "drop function if exists {0}.calc()", schemaQuoted);
+                execute(clusterConnectionDb, databaseName, "revoke usage on schema {0} from {1}", schemaQuoted, quotedName(NON_OWNER_ADMIN_ROLE));
+                execute(clusterConnectionMain, clusterConnectionMain.getSpec().getDatabase(), "drop role if exists {0}", quotedName(NON_OWNER_ADMIN_ROLE));
+            }
+        }
+
+        @Test
+        @DisplayName("Should reconcile to ERROR and roll back all statements when the admin cannot revoke a privilege that another role granted, and keep the finalizer on delete")
+        void errorWhenAdminCannotRevokeGrantOfAnotherRole() {
+            // given
+            var clusterConnectionMain = given.one()
+                    .clusterConnection()
+                    .returnFirst();
+
+            var database = given.one()
+                    .database()
+                    .withClusterConnectionName(clusterConnectionMain.getMetadata().getName())
+                    .withReclaimPolicy(DELETE)
+                    .returnFirst();
+
+            var clusterConnectionDb = given.one()
+                    .clusterConnection()
+                    .withDatabase(database.getSpec().getName())
+                    .returnFirst();
+
+            var schema = given.one()
+                    .schema()
+                    .withClusterConnectionName(clusterConnectionDb.getMetadata().getName())
+                    .withDatabase(database.getSpec().getName())
+                    .withReclaimPolicy(DELETE)
+                    .returnFirst();
+
+            var role = given.one()
+                    .role()
+                    .withClusterConnectionName(clusterConnectionMain.getMetadata().getName())
+                    .returnFirst();
+
+            var databaseName = database.getSpec().getName();
+            var schemaName = schema.getSpec().getName();
+            var schemaQuoted = quotedName(schemaName);
+            var roleName = role.getSpec().getName();
+            var ownRoutineKey = routineKey(schemaName, "own()");
+            var otherRoutineKey = routineKey(schemaName, "other()");
+
+            var adminConnection = givenNonOwnerAdminConnection(clusterConnectionMain, clusterConnectionDb, databaseName, schemaQuoted);
+            for (var grantorRole : List.of(GRANTOR_ROLE, SECOND_GRANTOR_ROLE)) {
+                execute(clusterConnectionMain, clusterConnectionMain.getSpec().getDatabase(), "drop role if exists {0}", quotedName(grantorRole));
+                execute(clusterConnectionMain, clusterConnectionMain.getSpec().getDatabase(), "create role {0}", quotedName(grantorRole));
+            }
+
+            var grantName = "test-grant-not-revoked";
+            var grants = kubernetesClient.resources(Grant.class)
+                    .withName(grantName);
+
+            execute(clusterConnectionDb, databaseName, "create function {0}.own() returns integer language sql as 'select 1'", schemaQuoted);
+
+            // The delete of this Grant never finishes, so the finally removes the finalizer, also when an assertion fails
+            try {
+                // The admin owns own(), so PostgreSQL applies its grant; without the built-in EXECUTE of PUBLIC,
+                // has_function_privilege shows only that grant
+                execute(clusterConnectionDb, databaseName, "alter function {0}.own() owner to {1}", schemaQuoted, quotedName(NON_OWNER_ADMIN_ROLE));
+                execute(clusterConnectionDb, databaseName, "revoke execute on function {0}.own() from public", schemaQuoted);
+                // The superuser owns other(); two roles other than the owner grant EXECUTE on it, so the message must name
+                // both real grantors. The admin holds EXECUTE on other() only through PUBLIC.
+                execute(clusterConnectionDb, databaseName, "create function {0}.other() returns integer language sql as 'select 1'", schemaQuoted);
+                for (var grantorRole : List.of(GRANTOR_ROLE, SECOND_GRANTOR_ROLE)) {
+                    execute(clusterConnectionDb, databaseName, "grant usage on schema {0} to {1}", schemaQuoted, quotedName(grantorRole));
+                    execute(clusterConnectionDb, databaseName, "grant execute on function {0}.other() to {1} with grant option", schemaQuoted, quotedName(grantorRole));
+                    execute(
+                            clusterConnectionDb,
+                            databaseName,
+                            "set role {0}; grant execute on function {1}.other() to {2}; reset role",
+                            quotedName(grantorRole),
+                            schemaQuoted,
+                            quotedName(roleName)
+                    );
+                }
+
+                var notRevokedBullet = "%n  • %s: not revoked EXECUTE (granted by %s, %s)".formatted(
+                        otherRoutineKey,
+                        GRANTOR_ROLE,
+                        SECOND_GRANTOR_ROLE
+                );
+
+                // when
+                var grant = given.one()
+                        .grant()
+                        .withName(grantName)
+                        .withClusterConnectionName(adminConnection.getMetadata().getName())
+                        .withDatabase(databaseName)
+                        .withSchema(schemaName)
+                        .withRole(roleName)
+                        .withObjectType(ROUTINE)
+                        .withObjects("own")
+                        .withPrivileges(EXECUTE)
+                        .returnFirst();
+
+                // then: the orphan revoke on other() fails, and the applied grant on own() is rolled back
+                assertThat(grant)
+                        .isNotNull()
+                        .extracting(Grant::getStatus)
+                        .satisfies(status -> {
+                            assertThat(status.getPhase()).isEqualTo(CRPhase.ERROR);
+                            assertThat(status.getMessage())
+                                    .startsWith("Could not apply the listed privileges")
+                                    .contains("[resource=%s/%s]".formatted(
+                                            grant.getMetadata().getNamespace(),
+                                            grant.getMetadata().getName()
+                                    ))
+                                    .contains(notRevokedBullet)
+                                    .doesNotContain(ownRoutineKey);
+                        });
+
+                assertThat(roleHasPrivilege(clusterConnectionDb, databaseName, "has_function_privilege({0}, {1}::regprocedure, 'EXECUTE')", roleName, ownRoutineKey)).isFalse();
+                assertThatPrivileges(clusterConnectionDb, grant, otherRoutineKey, Set.of(EXECUTE));
+
+                // given: a grant on own() that the cleanup can revoke, so that a commit of its revokes would show
+                execute(clusterConnectionDb, databaseName, "grant execute on function {0}.own() to {1}", schemaQuoted, quotedName(roleName));
+
+                // when: grant CR instance delete
+                kubernetesClient.resources(Grant.class)
+                        .resource(grant)
+                        .delete();
+
+                // then: the delete waits, because PostgreSQL did not revoke the grant of the grantor role
+                await().atMost(Duration.ofSeconds(10))
+                        .pollInterval(Duration.ofMillis(100))
+                        .until(() -> {
+                            var deletingGrant = grants.get();
+
+                            return deletingGrant != null
+                                    && deletingGrant.getStatus() != null
+                                    && deletingGrant.getStatus().getMessage() != null
+                                    && deletingGrant.getStatus().getMessage().startsWith(
+                                            "Deletion failed: Could not apply the listed privileges"
+                                    );
+                        });
+
+                assertThat(Objects.requireNonNull(grants.get()).getStatus().getMessage())
+                        .contains("[resource=%s/%s]".formatted(
+                                grant.getMetadata().getNamespace(),
+                                grant.getMetadata().getName()
+                        ))
+                        .contains(notRevokedBullet)
+                        .doesNotContain(ownRoutineKey);
+
+                // and: the Grant keeps its finalizer
+                await().during(Duration.ofSeconds(1))
+                        .atMost(Duration.ofSeconds(2))
+                        .until(() -> grants.get() != null);
+
+                // and: the revoke on own() is rolled back with the failed delete
+                assertThat(roleHasPrivilege(clusterConnectionDb, databaseName, "has_function_privilege({0}, {1}::regprocedure, 'EXECUTE')", roleName, ownRoutineKey)).isTrue();
+                assertThatPrivileges(clusterConnectionDb, grant, otherRoutineKey, Set.of(EXECUTE));
+            } finally {
+                // cleanup: remove the finalizer, as the admin cannot finish the delete
+                deleteWithoutFinalizer(grants);
+
+                execute(clusterConnectionDb, databaseName, "drop function if exists {0}.own()", schemaQuoted);
+                execute(clusterConnectionDb, databaseName, "drop function if exists {0}.other()", schemaQuoted);
+                execute(clusterConnectionDb, databaseName, "revoke usage on schema {0} from {1}", schemaQuoted, quotedName(GRANTOR_ROLE));
+                execute(clusterConnectionDb, databaseName, "revoke usage on schema {0} from {1}", schemaQuoted, quotedName(SECOND_GRANTOR_ROLE));
+                execute(clusterConnectionDb, databaseName, "revoke usage on schema {0} from {1}", schemaQuoted, quotedName(NON_OWNER_ADMIN_ROLE));
+                execute(clusterConnectionMain, clusterConnectionMain.getSpec().getDatabase(), "drop role if exists {0}", quotedName(GRANTOR_ROLE));
+                execute(clusterConnectionMain, clusterConnectionMain.getSpec().getDatabase(), "drop role if exists {0}", quotedName(SECOND_GRANTOR_ROLE));
+                execute(clusterConnectionMain, clusterConnectionMain.getSpec().getDatabase(), "drop role if exists {0}", quotedName(NON_OWNER_ADMIN_ROLE));
+            }
+        }
+
+        @Test
+        @DisplayName("Should reconcile to ERROR when the admin cannot grant on all routines because one has another owner")
+        void errorWhenAdminCannotGrantOnAllRoutines() {
+            // given
+            var clusterConnectionMain = given.one()
+                    .clusterConnection()
+                    .returnFirst();
+
+            var database = given.one()
+                    .database()
+                    .withClusterConnectionName(clusterConnectionMain.getMetadata().getName())
+                    .withReclaimPolicy(DELETE)
+                    .returnFirst();
+
+            var clusterConnectionDb = given.one()
+                    .clusterConnection()
+                    .withDatabase(database.getSpec().getName())
+                    .returnFirst();
+
+            var schema = given.one()
+                    .schema()
+                    .withClusterConnectionName(clusterConnectionDb.getMetadata().getName())
+                    .withDatabase(database.getSpec().getName())
+                    .withReclaimPolicy(DELETE)
+                    .returnFirst();
+
+            var role = given.one()
+                    .role()
+                    .withClusterConnectionName(clusterConnectionMain.getMetadata().getName())
+                    .returnFirst();
+
+            var databaseName = database.getSpec().getName();
+            var schemaName = schema.getSpec().getName();
+            var schemaQuoted = quotedName(schemaName);
+            var roleName = role.getSpec().getName();
+            var routineKey = routineKey(schemaName, "calc()");
+            var ownRoutineKey = routineKey(schemaName, "own()");
+
+            var adminConnection = givenNonOwnerAdminConnection(clusterConnectionMain, clusterConnectionDb, databaseName, schemaQuoted);
+
+            var grantName = "test-grant-not-granted-on-all-routines";
+            var grants = kubernetesClient.resources(Grant.class)
+                    .withName(grantName);
+
+            // The routine is owned by the superuser; the admin holds EXECUTE only through PUBLIC, without the grant option
+            execute(clusterConnectionDb, databaseName, "create function {0}.calc() returns integer language sql as 'select 1'", schemaQuoted);
+
+            try {
+                // The admin owns own(), so PostgreSQL applies the bulk grant on it; without the built-in EXECUTE of PUBLIC,
+                // has_function_privilege shows only that grant
+                execute(clusterConnectionDb, databaseName, "create function {0}.own() returns integer language sql as 'select 1'", schemaQuoted);
+                execute(clusterConnectionDb, databaseName, "alter function {0}.own() owner to {1}", schemaQuoted, quotedName(NON_OWNER_ADMIN_ROLE));
+                execute(clusterConnectionDb, databaseName, "revoke execute on function {0}.own() from public", schemaQuoted);
+
+                // when
+                var grant = given.one()
+                        .grant()
+                        .withName(grantName)
+                        .withClusterConnectionName(adminConnection.getMetadata().getName())
+                        .withDatabase(databaseName)
+                        .withSchema(schemaName)
+                        .withRole(roleName)
+                        .withObjectType(ROUTINE)
+                        .withObjects(List.of())
+                        .withPrivileges(EXECUTE)
+                        .returnFirst();
+
+                // then: the bulk grant on own() is rolled back with the failed one on calc()
+                assertThat(grant)
+                        .isNotNull()
+                        .extracting(Grant::getStatus)
+                        .satisfies(status -> {
+                            assertThat(status.getPhase()).isEqualTo(CRPhase.ERROR);
+                            assertThat(status.getMessage())
+                                    .startsWith("Could not apply the listed privileges")
+                                    .contains("[resource=%s/%s]".formatted(
+                                            grant.getMetadata().getNamespace(),
+                                            grant.getMetadata().getName()
+                                    ))
+                                    .contains("%n  • %s: not granted [EXECUTE]".formatted(routineKey))
+                                    .doesNotContain(ownRoutineKey);
+                        });
+
+                assertThatNoPrivileges(clusterConnectionDb, grant, routineKey);
+                assertThat(roleHasPrivilege(clusterConnectionDb, databaseName, "has_function_privilege({0}, {1}::regprocedure, 'EXECUTE')", roleName, ownRoutineKey)).isFalse();
+            } finally {
+                // cleanup: delete the Grant while its admin can still read the schema
+                grants.withTimeout(5, TimeUnit.SECONDS).delete();
+                execute(clusterConnectionDb, databaseName, "drop function if exists {0}.calc()", schemaQuoted);
+                execute(clusterConnectionDb, databaseName, "drop function if exists {0}.own()", schemaQuoted);
+                execute(clusterConnectionDb, databaseName, "revoke usage on schema {0} from {1}", schemaQuoted, quotedName(NON_OWNER_ADMIN_ROLE));
+                execute(clusterConnectionMain, clusterConnectionMain.getSpec().getDatabase(), "drop role if exists {0}", quotedName(NON_OWNER_ADMIN_ROLE));
+            }
+        }
+
+        @Test
+        @DisplayName("Should list at most 100 objects in the ERROR message, and count the others")
+        void errorListsAtMostHundredObjects() {
+            // given
+            var clusterConnectionMain = given.one()
+                    .clusterConnection()
+                    .returnFirst();
+
+            var database = given.one()
+                    .database()
+                    .withClusterConnectionName(clusterConnectionMain.getMetadata().getName())
+                    .withReclaimPolicy(DELETE)
+                    .returnFirst();
+
+            var clusterConnectionDb = given.one()
+                    .clusterConnection()
+                    .withDatabase(database.getSpec().getName())
+                    .returnFirst();
+
+            var schema = given.one()
+                    .schema()
+                    .withClusterConnectionName(clusterConnectionDb.getMetadata().getName())
+                    .withDatabase(database.getSpec().getName())
+                    .withReclaimPolicy(DELETE)
+                    .returnFirst();
+
+            var role = given.one()
+                    .role()
+                    .withClusterConnectionName(clusterConnectionMain.getMetadata().getName())
+                    .returnFirst();
+
+            var databaseName = database.getSpec().getName();
+            var schemaName = schema.getSpec().getName();
+            var schemaQuoted = quotedName(schemaName);
+            var routineStatements = """
+                    do $$
+                    declare
+                        i integer;
+                    begin
+                        for i in select pg_catalog.generate_series(1, 101) loop
+                            execute pg_catalog.format('%s function %s.calc_%%s()%s', i);
+                        end loop;
+                    end
+                    $$
+                    """;
+
+            var adminConnection = givenNonOwnerAdminConnection(clusterConnectionMain, clusterConnectionDb, databaseName, schemaQuoted);
+
+            var grantName = "test-grant-at-most-hundred-objects";
+            var grants = kubernetesClient.resources(Grant.class)
+                    .withName(grantName);
+
+            // The routines are owned by the superuser; the admin holds EXECUTE only through PUBLIC, without the grant option
+            execute(
+                    clusterConnectionDb,
+                    databaseName,
+                    routineStatements.formatted("create", dsl().render(schemaQuoted), " returns integer language sql as ''select 1''")
+            );
+
+            try {
+                // when
+                var grant = given.one()
+                        .grant()
+                        .withName(grantName)
+                        .withClusterConnectionName(adminConnection.getMetadata().getName())
+                        .withDatabase(databaseName)
+                        .withSchema(schemaName)
+                        .withRole(role.getSpec().getName())
+                        .withObjectType(ROUTINE)
+                        .withObjects(List.of())
+                        .withPrivileges(EXECUTE)
+                        .returnFirst();
+
+                // then
+                assertThat(grant)
+                        .isNotNull()
+                        .extracting(Grant::getStatus)
+                        .satisfies(status -> {
+                            assertThat(status.getPhase()).isEqualTo(CRPhase.ERROR);
+                            assertThat(status.getMessage())
+                                    .startsWith("Could not apply the listed privileges")
+                                    .contains("[resource=%s/%s]".formatted(
+                                            grant.getMetadata().getNamespace(),
+                                            grant.getMetadata().getName()
+                                    ))
+                                    .endsWith("%n  and 1 more, see the log of the operator".formatted());
+                            assertThat(Objects.requireNonNull(status.getMessage()).lines().filter(line -> line.startsWith("  • ")))
+                                    .hasSize(100);
+                        });
+            } finally {
+                // cleanup: delete the Grant while its admin can still read the schema
+                grants.withTimeout(5, TimeUnit.SECONDS).delete();
+                execute(clusterConnectionDb, databaseName, routineStatements.formatted("drop", dsl().render(schemaQuoted), ""));
+                execute(clusterConnectionDb, databaseName, "revoke usage on schema {0} from {1}", schemaQuoted, quotedName(NON_OWNER_ADMIN_ROLE));
+                execute(clusterConnectionMain, clusterConnectionMain.getSpec().getDatabase(), "drop role if exists {0}", quotedName(NON_OWNER_ADMIN_ROLE));
+            }
+        }
+
+        @Test
+        @DisplayName("Should reconcile to ERROR with one line for a listed object whose grant and whose revoke both fail")
+        void errorWhenAdminCannotGrantNorRevokeOnListedObject() {
+            // given
+            var clusterConnectionMain = given.one()
+                    .clusterConnection()
+                    .returnFirst();
+
+            var database = given.one()
+                    .database()
+                    .withClusterConnectionName(clusterConnectionMain.getMetadata().getName())
+                    .withReclaimPolicy(DELETE)
+                    .returnFirst();
+
+            var clusterConnectionDb = given.one()
+                    .clusterConnection()
+                    .withDatabase(database.getSpec().getName())
+                    .returnFirst();
+
+            var schema = given.one()
+                    .schema()
+                    .withClusterConnectionName(clusterConnectionDb.getMetadata().getName())
+                    .withDatabase(database.getSpec().getName())
+                    .withReclaimPolicy(DELETE)
+                    .returnFirst();
+
+            var role = given.one()
+                    .role()
+                    .withClusterConnectionName(clusterConnectionMain.getMetadata().getName())
+                    .returnFirst();
+
+            var databaseName = database.getSpec().getName();
+            var schemaName = schema.getSpec().getName();
+            var schemaQuoted = quotedName(schemaName);
+            var roleName = role.getSpec().getName();
+            var table = dsl().render(quotedName(schemaName, "test_table"));
+
+            var adminConnection = givenNonOwnerAdminConnection(clusterConnectionMain, clusterConnectionDb, databaseName, schemaQuoted);
+            execute(clusterConnectionMain, clusterConnectionMain.getSpec().getDatabase(), "drop role if exists {0}", quotedName(GRANTOR_ROLE));
+            execute(clusterConnectionMain, clusterConnectionMain.getSpec().getDatabase(), "create role {0}", quotedName(GRANTOR_ROLE));
+
+            var grantName = "test-grant-not-granted-nor-revoked";
+            var grants = kubernetesClient.resources(Grant.class)
+                    .withName(grantName);
+
+            // The delete of this Grant never finishes, so the finally removes the finalizer, also when an assertion fails
+            try {
+                // The superuser owns the table; the admin holds SELECT without the grant option, so PostgreSQL only warns
+                // on its grant of INSERT and on its revoke of SELECT
+                createTable(clusterConnectionDb, databaseName, schemaName, "test_table");
+                execute(clusterConnectionDb, databaseName, "grant select on {0} to {1}", quotedName(schemaName, "test_table"), quotedName(NON_OWNER_ADMIN_ROLE));
+                execute(clusterConnectionDb, databaseName, "grant usage on schema {0} to {1}", schemaQuoted, quotedName(GRANTOR_ROLE));
+                execute(clusterConnectionDb, databaseName, "grant select on {0} to {1} with grant option", quotedName(schemaName, "test_table"), quotedName(GRANTOR_ROLE));
+                execute(
+                        clusterConnectionDb,
+                        databaseName,
+                        "set role {0}; grant select on {1} to {2}; reset role",
+                        quotedName(GRANTOR_ROLE),
+                        quotedName(schemaName, "test_table"),
+                        quotedName(roleName)
+                );
+
+                // when: the spec lists the table without SELECT, so the reconcile revokes it, and asks for INSERT
+                var grant = given.one()
+                        .grant()
+                        .withName(grantName)
+                        .withClusterConnectionName(adminConnection.getMetadata().getName())
+                        .withDatabase(databaseName)
+                        .withSchema(schemaName)
+                        .withRole(roleName)
+                        .withObjectType(TABLE)
+                        .withObjects("test_table")
+                        .withPrivileges(INSERT)
+                        .returnFirst();
+
+                // then
+                assertThat(grant)
+                        .isNotNull()
+                        .extracting(Grant::getStatus)
+                        .satisfies(status -> {
+                            assertThat(status.getPhase()).isEqualTo(CRPhase.ERROR);
+                            assertThat(status.getMessage())
+                                    .startsWith("Could not apply the listed privileges")
+                                    .contains("[resource=%s/%s]".formatted(
+                                            grant.getMetadata().getNamespace(),
+                                            grant.getMetadata().getName()
+                                    ))
+                                    .endsWith("%n  • %s: not granted [INSERT], not revoked SELECT (granted by %s)".formatted(table, GRANTOR_ROLE))
+                                    .containsOnlyOnce(table);
+                        });
+
+                assertThat(roleHasPrivilege(clusterConnectionDb, databaseName, "has_table_privilege({0}, {1}, 'INSERT')", roleName, table)).isFalse();
+                assertThat(roleHasPrivilege(clusterConnectionDb, databaseName, "has_table_privilege({0}, {1}, 'SELECT')", roleName, table)).isTrue();
+            } finally {
+                // cleanup: remove the finalizer, as the admin cannot revoke the grant of the grantor role
+                deleteWithoutFinalizer(grants);
+
+                execute(clusterConnectionDb, databaseName, "drop table if exists {0}", quotedName(schemaName, "test_table"));
+                execute(clusterConnectionDb, databaseName, "revoke usage on schema {0} from {1}", schemaQuoted, quotedName(GRANTOR_ROLE));
+                execute(clusterConnectionDb, databaseName, "revoke usage on schema {0} from {1}", schemaQuoted, quotedName(NON_OWNER_ADMIN_ROLE));
+                execute(clusterConnectionMain, clusterConnectionMain.getSpec().getDatabase(), "drop role if exists {0}", quotedName(GRANTOR_ROLE));
+                execute(clusterConnectionMain, clusterConnectionMain.getSpec().getDatabase(), "drop role if exists {0}", quotedName(NON_OWNER_ADMIN_ROLE));
+            }
+        }
+
+        @Test
+        @DisplayName("Should reconcile to ERROR and name only the grantor whose grant stays when the revoke of a superuser admin removes the grant of the owner")
+        void errorNamesOnlyGrantorWhoseGrantStays() {
+            // given
+            var clusterConnectionMain = given.one()
+                    .clusterConnection()
+                    .returnFirst();
+
+            var database = given.one()
+                    .database()
+                    .withClusterConnectionName(clusterConnectionMain.getMetadata().getName())
+                    .withReclaimPolicy(DELETE)
+                    .returnFirst();
+
+            var clusterConnectionDb = given.one()
+                    .clusterConnection()
+                    .withDatabase(database.getSpec().getName())
+                    .returnFirst();
+
+            var schema = given.one()
+                    .schema()
+                    .withClusterConnectionName(clusterConnectionDb.getMetadata().getName())
+                    .withDatabase(database.getSpec().getName())
+                    .withReclaimPolicy(DELETE)
+                    .returnFirst();
+
+            var role = given.one()
+                    .role()
+                    .withClusterConnectionName(clusterConnectionMain.getMetadata().getName())
+                    .returnFirst();
+
+            var databaseName = database.getSpec().getName();
+            var schemaName = schema.getSpec().getName();
+            var schemaQuoted = quotedName(schemaName);
+            var roleName = role.getSpec().getName();
+            var table = dsl().render(quotedName(schemaName, "test_table"));
+
+            execute(clusterConnectionMain, clusterConnectionMain.getSpec().getDatabase(), "drop role if exists {0}", quotedName(GRANTOR_ROLE));
+            execute(clusterConnectionMain, clusterConnectionMain.getSpec().getDatabase(), "create role {0}", quotedName(GRANTOR_ROLE));
+
+            var grantName = "test-grant-not-revoked-after-owner";
+            var grants = kubernetesClient.resources(Grant.class)
+                    .withName(grantName);
+
+            // The delete of this Grant never finishes, so the finally removes the finalizer, also when an assertion fails
+            try {
+                // The superuser owns the table and is the admin, so its revoke of SELECT removes only the grant of the owner;
+                // the grant of the grantor role stays
+                createTable(clusterConnectionDb, databaseName, schemaName, "test_table");
+                execute(clusterConnectionDb, databaseName, "grant select on {0} to {1}", quotedName(schemaName, "test_table"), quotedName(roleName));
+                execute(clusterConnectionDb, databaseName, "grant usage on schema {0} to {1}", schemaQuoted, quotedName(GRANTOR_ROLE));
+                execute(clusterConnectionDb, databaseName, "grant select on {0} to {1} with grant option", quotedName(schemaName, "test_table"), quotedName(GRANTOR_ROLE));
+                execute(
+                        clusterConnectionDb,
+                        databaseName,
+                        "set role {0}; grant select on {1} to {2}; reset role",
+                        quotedName(GRANTOR_ROLE),
+                        quotedName(schemaName, "test_table"),
+                        quotedName(roleName)
+                );
+
+                // when: the spec lists the table without SELECT, so the reconcile revokes it
+                var grant = given.one()
+                        .grant()
+                        .withName(grantName)
+                        .withClusterConnectionName(clusterConnectionDb.getMetadata().getName())
+                        .withDatabase(databaseName)
+                        .withSchema(schemaName)
+                        .withRole(roleName)
+                        .withObjectType(TABLE)
+                        .withObjects("test_table")
+                        .withPrivileges(INSERT)
+                        .returnFirst();
+
+                // then: the message names the grantor role, but not the owner, whose grant the revoke removed
+                assertThat(grant)
+                        .isNotNull()
+                        .extracting(Grant::getStatus)
+                        .satisfies(status -> {
+                            assertThat(status.getPhase()).isEqualTo(CRPhase.ERROR);
+                            assertThat(status.getMessage())
+                                    .startsWith("Could not apply the listed privileges")
+                                    .contains("[resource=%s/%s]".formatted(
+                                            grant.getMetadata().getNamespace(),
+                                            grant.getMetadata().getName()
+                                    ))
+                                    .endsWith("%n  • %s: not revoked SELECT (granted by %s)".formatted(table, GRANTOR_ROLE))
+                                    .containsOnlyOnce(table);
+                        });
+
+                // and: the revoke of the grant of the owner and the grant of INSERT are rolled back
+                assertThat(roleHasTableAclEntryOfOwner(clusterConnectionDb, databaseName, roleName, schemaName, "test_table")).isTrue();
+                assertThat(roleHasPrivilege(clusterConnectionDb, databaseName, "has_table_privilege({0}, {1}, 'INSERT')", roleName, table)).isFalse();
+            } finally {
+                // cleanup: remove the finalizer, as the admin cannot revoke the grant of the grantor role
+                deleteWithoutFinalizer(grants);
+
+                execute(clusterConnectionDb, databaseName, "drop table if exists {0}", quotedName(schemaName, "test_table"));
+                execute(clusterConnectionDb, databaseName, "revoke usage on schema {0} from {1}", schemaQuoted, quotedName(GRANTOR_ROLE));
+                execute(clusterConnectionMain, clusterConnectionMain.getSpec().getDatabase(), "drop role if exists {0}", quotedName(GRANTOR_ROLE));
+            }
+        }
+    }
+
+    @Nested
     class ExactNameTests {
         @Test
         @DisplayName("Should grant and revoke on the role with the exact name, also for upper-case letters")
@@ -3024,6 +3689,57 @@ class GrantReconcilerTest {
         }
     }
 
+    /// Deletes the Grant and removes its finalizer, for a Grant whose delete never finishes.
+    private static void deleteWithoutFinalizer(Resource<Grant> grants) {
+        grants.delete();
+        try {
+            // A merge patch without a resource version, as the operator patches the status at the same time
+            grants.patch(PatchContext.of(PatchType.JSON_MERGE), "{\"metadata\":{\"finalizers\":null}}");
+        } catch (KubernetesClientException e) {
+            // The delete already finished; a throw would hide the failed assertion of the test and skip its SQL cleanup
+            if (e.getCode() != HttpURLConnection.HTTP_NOT_FOUND) {
+                throw e;
+            }
+        }
+        grants.waitUntilCondition(Objects::isNull, 5, TimeUnit.SECONDS);
+    }
+
+    /// Creates a login role that owns nothing and does not inherit the owner's privileges, with usage on the schema,
+    /// and a ClusterConnection that uses it as the admin.
+    private ClusterConnection givenNonOwnerAdminConnection(
+            ClusterConnection clusterConnectionMain,
+            ClusterConnection clusterConnectionDb,
+            String databaseName,
+            Name schemaQuoted
+    ) {
+        execute(
+                clusterConnectionMain,
+                clusterConnectionMain.getSpec().getDatabase(),
+                """
+                do $$
+                begin
+                    if not exists (select from pg_catalog.pg_roles where rolname = '%s') then
+                        create role %s with login password '%s';
+                    end if;
+                end
+                $$
+                """.formatted(NON_OWNER_ADMIN_ROLE, NON_OWNER_ADMIN_ROLE, NON_OWNER_ADMIN_PASSWORD)
+        );
+        execute(clusterConnectionDb, databaseName, "grant usage on schema {0} to {1}", schemaQuoted, quotedName(NON_OWNER_ADMIN_ROLE));
+
+        var adminSecretRef = given.one()
+                .secretRef()
+                .withUsername(NON_OWNER_ADMIN_ROLE)
+                .withPassword(NON_OWNER_ADMIN_PASSWORD)
+                .returnFirst();
+
+        return given.one()
+                .clusterConnection()
+                .withDatabase(databaseName)
+                .withAdminSecretRef(adminSecretRef)
+                .returnFirst();
+    }
+
     private void execute(
             ClusterConnection clusterConnection,
             String databaseName,
@@ -3033,6 +3749,15 @@ class GrantReconcilerTest {
         try (var dsl = postgreSQLContextFactory.getDSLContext(clusterConnection, databaseName)) {
             dsl.execute(sql, parts);
         }
+    }
+
+    /// The key of a routine in the map of [GrantService#determineCurrentObjectPrivileges].
+    /// The test schema names contain a hyphen, so PostgreSQL always quotes them.
+    private static String routineKey(
+            String schemaName,
+            String signature
+    ) {
+        return "\"%s\".%s".formatted(schemaName, signature);
     }
 
     /// Creates the role with the exact name and a role with the same name in lower case, so that a lookup that folds the
@@ -3079,15 +3804,6 @@ class GrantReconcilerTest {
         return using(SQLDialect.POSTGRES);
     }
 
-    /// The key of a routine in the map of [GrantService#determineCurrentObjectPrivileges].
-    /// The test schema names contain a hyphen, so PostgreSQL always quotes them.
-    private static String routineKey(
-            String schemaName,
-            String signature
-    ) {
-        return "\"%s\".%s".formatted(schemaName, signature);
-    }
-
     /// Whether the ACL of the type has an entry for the role, read from `pg_type` independent of the type filter of
     /// [GrantService].
     private boolean roleHasTypeAclEntry(
@@ -3110,6 +3826,37 @@ class GrantReconcilerTest {
                             )
                             """,
                             val(dsl.render(quotedName(schemaName, typeName))),
+                            val(roleName)
+                    ),
+                    true
+            );
+        }
+    }
+
+    /// Whether the ACL of the table has an entry of the owner that grants SELECT to the role, read from `pg_class`
+    /// independent of the ACL reader of [GrantService].
+    private boolean roleHasTableAclEntryOfOwner(
+            ClusterConnection clusterConnection,
+            String databaseName,
+            String roleName,
+            String schemaName,
+            String tableName
+    ) {
+        try (var dsl = postgreSQLContextFactory.getDSLContext(clusterConnection, databaseName)) {
+            return Objects.equals(
+                    dsl.fetchValue(
+                            """
+                            select exists (
+                                select 1
+                                from pg_catalog.pg_class c
+                                cross join pg_catalog.aclexplode(c.relacl) a
+                                where c.oid = {0}::regclass
+                                  and a.grantee = pg_catalog.quote_ident({1})::regrole
+                                  and a.grantor = c.relowner
+                                  and a.privilege_type = 'SELECT'
+                            )
+                            """,
+                            val(dsl.render(quotedName(schemaName, tableName))),
                             val(roleName)
                     ),
                     true
