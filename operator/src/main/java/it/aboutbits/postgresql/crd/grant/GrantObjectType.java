@@ -14,6 +14,7 @@ import java.util.Set;
 import static it.aboutbits.postgresql.core.Privilege.CONNECT;
 import static it.aboutbits.postgresql.core.Privilege.CREATE;
 import static it.aboutbits.postgresql.core.Privilege.DELETE;
+import static it.aboutbits.postgresql.core.Privilege.EXECUTE;
 import static it.aboutbits.postgresql.core.Privilege.INSERT;
 import static it.aboutbits.postgresql.core.Privilege.MAINTAIN;
 import static it.aboutbits.postgresql.core.Privilege.REFERENCES;
@@ -61,6 +62,20 @@ public enum GrantObjectType {
                     SELECT,
                     UPDATE
             )
+    ),
+    /// Functions, procedures, aggregate functions and window functions.
+    ROUTINE(
+            List.of(
+                    EXECUTE
+            )
+    ),
+    /// User-defined enum, domain, standalone composite, range and base types.
+    /// PostgreSQL does not allow privileges on array and multirange types, and the operator does not manage the row
+    /// types of tables, views and other relations.
+    TYPE(
+            List.of(
+                    USAGE
+            )
     );
 
     @SuppressWarnings("ImmutableEnumChecker")
@@ -85,5 +100,10 @@ public enum GrantObjectType {
         return keyword(
                 name().toLowerCase(Locale.ROOT)
         );
+    }
+
+    /// Whether PostgreSQL supports `grant <privileges> on all <objectType>s in schema <schema>` for this objectType.
+    public boolean supportsGrantOnAll() {
+        return this == TABLE || this == SEQUENCE || this == ROUTINE;
     }
 }

@@ -25,8 +25,6 @@ import java.util.Set;
 import java.util.function.Function;
 import java.util.stream.Collectors;
 
-import static org.jooq.impl.DSL.quotedName;
-
 @Slf4j
 @RequiredArgsConstructor
 @NullMarked
@@ -234,7 +232,6 @@ public class GrantReconciler
 
         var spec = resource.getSpec();
 
-        var schema = spec.getSchema();
         var objectType = spec.getObjectType();
 
         var expectedObjects = Set.copyOf(
@@ -275,8 +272,34 @@ public class GrantReconciler
             return UpdateControl.patchStatus(resource);
         }
 
+        var resolvedRoutines = grantService.resolveRoutines(tx, spec);
+
+        var ambiguousRoutines = resolvedRoutines.entrySet()
+                .stream()
+                .filter(entry -> entry.getValue().size() > 1)
+                .map(entry -> "%s matches %s".formatted(
+                        entry.getKey(),
+                        String.join(", ", entry.getValue().keySet())
+                ))
+                .toList();
+
+        if (!ambiguousRoutines.isEmpty()) {
+            setErrorPhase(
+                    resource,
+                    status,
+                    "Did not grant or revoke any privileges as the listed routine names are overloaded. Add the argument types to the name, for example calc(integer, text) [resource=%s/%s]%n  • %s".formatted(
+                            namespace,
+                            name,
+                            String.join("\n  • ", ambiguousRoutines)
+                    )
+            );
+
+            return UpdateControl.patchStatus(resource)
+                    .rescheduleAfter(Duration.ofSeconds(60));
+        }
+
         var currentObjectPrivileges = grantService.determineCurrentObjectPrivileges(tx, spec);
-        var ownershipMap = grantService.determineObjectExistenceAndOwnership(tx, spec);
+        var ownershipMap = grantService.determineObjectExistenceAndOwnership(tx, spec, resolvedRoutines);
 
         // Classify objects in a single pass
         var missingObjects = new ArrayList<String>();
@@ -284,7 +307,7 @@ public class GrantReconciler
         var processObjects = new ArrayList<String>();
 
         ownershipMap.forEach((object, isOwned) -> {
-            var qualifiedObject = tx.render(quotedName(schema, object));
+            var qualifiedObject = grantService.displayName(tx, spec, object);
 
             if (isOwned == null) {
                 missingObjects.add(qualifiedObject);
@@ -334,12 +357,9 @@ public class GrantReconciler
                 updated = true;
             }
 
-            // If we are not in the "ALL" mode, e.g. objects is an empty List, do explicit grants
-            // We need to exclude objectType's DATABASE and SCHEMA as the CRD doesn't allow specifying objects there
-            if (!isAllMode
-                    || objectType == GrantObjectType.DATABASE
-                    || objectType == GrantObjectType.SCHEMA
-            ) {
+            // If we are not in the "ALL" mode (objects is not empty), do explicit grants
+            // In the "ALL" mode, an objectType without a bulk grant also needs explicit grants
+            if (!isAllMode || !objectType.supportsGrantOnAll()) {
                 // Calculate Grants: Expected - Current
                 var privilegesToGrant = new HashSet<>(expectedPrivileges);
                 privilegesToGrant.removeAll(currentPrivileges);
@@ -376,13 +396,13 @@ public class GrantReconciler
 
         // 2. Revoke orphaned object privileges (Objects with privileges but not in Spec)
         // We iterate current privileges and skip those we just processed.
-        // Any object currently having privileges but not listed in 'expectedObjects' is an orphan.
-        // Objects in 'expectedObjects' were either processed in Step 1 or skipped as 'owned'.
+        // Any object currently having privileges but not a key of 'ownershipMap' is an orphan.
+        // The keys of 'ownershipMap' were either processed in Step 1 or skipped as 'owned'.
         for (var entry : currentObjectPrivileges.entrySet()) {
             var object = entry.getKey();
 
             // If the role owns the object, we can skip it:
-            // - In "Explicit" mode: ownershipMap contains exactly the spec objects.
+            // - In "Explicit" mode: ownershipMap contains exactly the spec objects (a routine by its signature).
             // - In "ALL" mode: ownershipMap contains ALL objects.
             // Therefore, if it's in ownershipMap, it is NOT an orphan so we should not revoke anything
             if (ownershipMap.containsKey(object)) {
