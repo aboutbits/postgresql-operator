@@ -5,8 +5,6 @@ import it.aboutbits.postgresql.core.SQLUtil;
 import it.aboutbits.postgresql.core.infrastructure.persistence.Routines;
 import jakarta.inject.Singleton;
 import org.jooq.DSLContext;
-import org.jooq.DataType;
-import org.jooq.impl.SQLDataType;
 import org.jspecify.annotations.NullMarked;
 import org.jspecify.annotations.Nullable;
 
@@ -17,6 +15,10 @@ import java.util.Objects;
 import java.util.Set;
 import java.util.stream.Collectors;
 
+import static it.aboutbits.postgresql.core.SQLUtil.namespaceExists;
+import static it.aboutbits.postgresql.core.SQLUtil.namespaceOid;
+import static it.aboutbits.postgresql.core.SQLUtil.roleExists;
+import static it.aboutbits.postgresql.core.SQLUtil.roleOid;
 import static it.aboutbits.postgresql.core.infrastructure.persistence.Tables.ACLEXPLODE;
 import static it.aboutbits.postgresql.core.infrastructure.persistence.Tables.PG_CLASS;
 import static it.aboutbits.postgresql.core.infrastructure.persistence.Tables.PG_DATABASE;
@@ -28,17 +30,31 @@ import static org.jooq.impl.DSL.noCondition;
 import static org.jooq.impl.DSL.query;
 import static org.jooq.impl.DSL.quotedName;
 import static org.jooq.impl.DSL.role;
-import static org.jooq.impl.DSL.val;
+import static org.jooq.impl.DSL.selectOne;
 
 @Singleton
 @NullMarked
 public class GrantService {
-    private static final DataType<Long> OID_DATA_TYPE = SQLDataType.BIGINT;
+    /// Whether the `role` and, when set, the `schema` exist, found by their exact names.
+    public boolean roleAndSchemaExist(
+            DSLContext tx,
+            GrantSpec spec
+    ) {
+        var role = spec.getRole();
+        var schema = spec.getSchema();
 
-    // language=SQL
-    private static final String ROLE_OID_SQL = "{0}::regrole";
-    // language=SQL
-    private static final String NAMESPACE_OID_SQL = "{0}::regnamespace";
+        /*
+         * select exists (
+         *   select 1
+         *   where to_regrole(quote_ident('<role_name>')) is not null
+         *     and to_regnamespace(quote_ident('<schema_name>')) is not null -- Only if the schema is set
+         * )
+         */
+        return tx.fetchExists(selectOne().where(
+                roleExists(role),
+                schema == null ? noCondition() : namespaceExists(schema)
+        ));
+    }
 
     /// Determines all existing privileges for the specified `role`, when applicable `schema`, and the given `objectType`.
     ///
@@ -64,7 +80,7 @@ public class GrantService {
              * cross join aclexplode(d.datacl) a
              * where
              *   d.datname = '<database_name>'
-             *   and a.grantee = '<role_name>'::regrole
+             *   and a.grantee = quote_ident('<role_name>')::regrole
              */
             case DATABASE -> tx
                     .select(
@@ -75,11 +91,7 @@ public class GrantService {
                     .crossJoin(Routines.aclexplode(PG_DATABASE.DATACL))
                     .where(
                             PG_DATABASE.DATNAME.eq(database),
-                            ACLEXPLODE.GRANTEE.eq(field(
-                                    ROLE_OID_SQL,
-                                    OID_DATA_TYPE,
-                                    val(role)
-                            ))
+                            ACLEXPLODE.GRANTEE.eq(roleOid(role))
                     )
                     .fetchGroups(
                             PG_DATABASE.DATNAME,
@@ -93,7 +105,7 @@ public class GrantService {
              * cross join aclexplode(s.nspacl) a
              * where
              *   s.nspname = '<schema_name>'
-             *   and a.grantee = '<role_name>'::regrole
+             *   and a.grantee = quote_ident('<role_name>')::regrole
              */
             case SCHEMA -> tx
                     .select(
@@ -104,11 +116,7 @@ public class GrantService {
                     .crossJoin(Routines.aclexplode(PG_NAMESPACE.NSPACL))
                     .where(
                             PG_NAMESPACE.NSPNAME.eq(schema),
-                            ACLEXPLODE.GRANTEE.eq(field(
-                                    ROLE_OID_SQL,
-                                    OID_DATA_TYPE,
-                                    val(role)
-                            ))
+                            ACLEXPLODE.GRANTEE.eq(roleOid(role))
                     )
                     .fetchGroups(
                             PG_NAMESPACE.NSPNAME,
@@ -122,9 +130,9 @@ public class GrantService {
              * from pg_catalog.pg_class c
              * cross join aclexplode(c.relacl) a
              * where
-             *   c.relnamespace = '<schema_name>'::regnamespace
+             *   c.relnamespace = quote_ident('<schema_name>')::regnamespace
              *   and c.relkind in ('r', 'p', 'v', 'm', 'f')
-             *   and a.grantee = '<role_name>'::regrole
+             *   and a.grantee = quote_ident('<role_name>')::regrole
              */
             case TABLE -> tx
                     .select(
@@ -134,11 +142,7 @@ public class GrantService {
                     .from(PG_CLASS)
                     .crossJoin(Routines.aclexplode(PG_CLASS.RELACL))
                     .where(
-                            PG_CLASS.RELNAMESPACE.eq(field(
-                                    NAMESPACE_OID_SQL,
-                                    OID_DATA_TYPE,
-                                    val(schema)
-                            )),
+                            PG_CLASS.RELNAMESPACE.eq(namespaceOid(schema)),
                             // See https://www.postgresql.org/docs/current/catalog-pg-class.html#CATALOG-PG-CLASS
                             PG_CLASS.RELKIND.in(
                                     "r", // Ordinary Table
@@ -147,11 +151,7 @@ public class GrantService {
                                     "m", // Materialized View
                                     "f" // Foreign Table
                             ),
-                            ACLEXPLODE.GRANTEE.eq(field(
-                                    ROLE_OID_SQL,
-                                    OID_DATA_TYPE,
-                                    val(role)
-                            ))
+                            ACLEXPLODE.GRANTEE.eq(roleOid(role))
                     )
                     .fetchGroups(
                             PG_CLASS.RELNAME,
@@ -164,9 +164,9 @@ public class GrantService {
              * from pg_catalog.pg_class c
              * cross join aclexplode(c.relacl) a
              * where
-             *   c.relnamespace = '<schema_name>'::regnamespace
+             *   c.relnamespace = quote_ident('<schema_name>')::regnamespace
              *   and c.relkind = 'S'
-             *   and a.grantee = '<role_name>'::regrole
+             *   and a.grantee = quote_ident('<role_name>')::regrole
              */
             case SEQUENCE -> tx
                     .select(
@@ -176,20 +176,12 @@ public class GrantService {
                     .from(PG_CLASS)
                     .crossJoin(Routines.aclexplode(PG_CLASS.RELACL))
                     .where(
-                            PG_CLASS.RELNAMESPACE.eq(field(
-                                    NAMESPACE_OID_SQL,
-                                    OID_DATA_TYPE,
-                                    val(schema)
-                            )),
+                            PG_CLASS.RELNAMESPACE.eq(namespaceOid(schema)),
                             // See https://www.postgresql.org/docs/current/catalog-pg-class.html#CATALOG-PG-CLASS
                             PG_CLASS.RELKIND.eq(
                                     "S" // Sequence
                             ),
-                            ACLEXPLODE.GRANTEE.eq(field(
-                                    ROLE_OID_SQL,
-                                    OID_DATA_TYPE,
-                                    val(role)
-                            ))
+                            ACLEXPLODE.GRANTEE.eq(roleOid(role))
                     )
                     .fetchGroups(
                             PG_CLASS.RELNAME,
@@ -239,18 +231,14 @@ public class GrantService {
         switch (objectType) {
             case DATABASE -> {
                 /*
-                 * select (d.datdba = '<role_name>'::regrole) is_owner
+                 * select (d.datdba = quote_ident('<role_name>')::regrole) is_owner
                  * from pg_catalog.pg_database d
                  * where
                  *   d.datname = '<database_name>'
                  */
                 var isOwner = tx
                         .select(
-                                field(PG_DATABASE.DATDBA.eq(field(
-                                        ROLE_OID_SQL,
-                                        OID_DATA_TYPE,
-                                        val(role)
-                                )))
+                                field(PG_DATABASE.DATDBA.eq(roleOid(role)))
                         )
                         .from(PG_DATABASE)
                         .where(PG_DATABASE.DATNAME.eq(database))
@@ -260,18 +248,14 @@ public class GrantService {
             }
             case SCHEMA -> {
                 /*
-                 * select (s.nspowner = '<role_name>'::regrole) is_owner
+                 * select (s.nspowner = quote_ident('<role_name>')::regrole) is_owner
                  * from pg_catalog.pg_namespace s
                  * where
                  *   s.nspname = '<schema_name>'
                  */
                 var isOwner = tx
                         .select(
-                                field(PG_NAMESPACE.NSPOWNER.eq(field(
-                                        ROLE_OID_SQL,
-                                        OID_DATA_TYPE,
-                                        val(role)
-                                )))
+                                field(PG_NAMESPACE.NSPOWNER.eq(roleOid(role)))
                         )
                         .from(PG_NAMESPACE)
                         .where(PG_NAMESPACE.NSPNAME.eq(schema))
@@ -285,19 +269,14 @@ public class GrantService {
                  *
                  * select
                  *   c.relname,
-                 *   (c.relowner = '<role_name>'::regrole) is_owner
+                 *   (c.relowner = quote_ident('<role_name>')::regrole) is_owner
                  * from pg_catalog.pg_class c
                  * where
-                 *   c.relnamespace = '<schema_name>'::regnamespace
+                 *   c.relnamespace = quote_ident('<schema_name>')::regnamespace
                  *   and c.relname in (<table_1>, <table_2>, ..., <table_n>) // only if we specified objects in the CRD
                  *   and c.relkind in ('r', 'p', 'v', 'm', 'f')
                  */
-                var isOwnerCondition = PG_CLASS.RELOWNER.eq(field(
-                                ROLE_OID_SQL,
-                                OID_DATA_TYPE,
-                                val(role)
-                        )
-                );
+                var isOwnerCondition = PG_CLASS.RELOWNER.eq(roleOid(role));
 
                 var existingObjectsOwner = tx
                         .select(
@@ -306,11 +285,7 @@ public class GrantService {
                         )
                         .from(PG_CLASS)
                         .where(
-                                PG_CLASS.RELNAMESPACE.eq(field(
-                                        NAMESPACE_OID_SQL,
-                                        OID_DATA_TYPE,
-                                        val(schema)
-                                )),
+                                PG_CLASS.RELNAMESPACE.eq(namespaceOid(schema)),
                                 isAllMode ? noCondition() : PG_CLASS.RELNAME.in(objects),
                                 // See https://www.postgresql.org/docs/current/catalog-pg-class.html#CATALOG-PG-CLASS
                                 PG_CLASS.RELKIND.in(
@@ -340,19 +315,14 @@ public class GrantService {
                  *
                  * select
                  *   c.relname,
-                 *   (c.relowner = '<role_name>'::regrole) is_owner
+                 *   (c.relowner = quote_ident('<role_name>')::regrole) is_owner
                  * from pg_catalog.pg_class c
                  * where
-                 *   c.relnamespace = '<schema_name>'::regnamespace
+                 *   c.relnamespace = quote_ident('<schema_name>')::regnamespace
                  *   and c.relname in (<sequence_1>, <sequence_2>, ..., <sequence_n>) // only if we specified objects in the CRD
                  *   and c.relkind = 'S'
                  */
-                var isOwnerCondition = PG_CLASS.RELOWNER.eq(field(
-                                ROLE_OID_SQL,
-                                OID_DATA_TYPE,
-                                val(role)
-                        )
-                );
+                var isOwnerCondition = PG_CLASS.RELOWNER.eq(roleOid(role));
 
                 var existingObjectsOwner = tx
                         .select(
@@ -361,11 +331,7 @@ public class GrantService {
                         )
                         .from(PG_CLASS)
                         .where(
-                                PG_CLASS.RELNAMESPACE.eq(field(
-                                        NAMESPACE_OID_SQL,
-                                        OID_DATA_TYPE,
-                                        val(schema)
-                                )),
+                                PG_CLASS.RELNAMESPACE.eq(namespaceOid(schema)),
                                 isAllMode ? noCondition() : PG_CLASS.RELNAME.in(objects),
                                 // See https://www.postgresql.org/docs/current/catalog-pg-class.html#CATALOG-PG-CLASS
                                 PG_CLASS.RELKIND.eq(

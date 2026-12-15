@@ -179,6 +179,11 @@ public class GrantReconciler
             dsl.transaction(cfg -> {
                 var tx = cfg.dsl();
 
+                // A role or schema that does not exist holds no privileges, so there is nothing to revoke
+                if (!grantService.roleAndSchemaExist(tx, spec)) {
+                    return;
+                }
+
                 var currentObjectPrivileges = grantService.determineCurrentObjectPrivileges(tx, spec);
 
                 for (var objectPrivileges : currentObjectPrivileges.entrySet()) {

@@ -174,6 +174,11 @@ public class DefaultPrivilegeReconciler
             dsl.transaction(cfg -> {
                 var tx = cfg.dsl();
 
+                // A owner, role or schema that does not exist holds no privileges, so there is nothing to revoke
+                if (!defaultPrivilegeService.ownerRoleAndSchemaExist(tx, spec)) {
+                    return;
+                }
+
                 var currentDefaultPrivileges = defaultPrivilegeService.determineCurrentDefaultPrivileges(tx, spec);
 
                 if (!currentDefaultPrivileges.isEmpty()) {

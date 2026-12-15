@@ -2,7 +2,6 @@ package it.aboutbits.postgresql.core;
 
 import org.jooq.QueryPart;
 import org.jooq.SQLDialect;
-import org.jooq.impl.DSL;
 import org.jspecify.annotations.NullMarked;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Nested;
@@ -12,6 +11,7 @@ import java.util.List;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.jooq.impl.DSL.sql;
+import static org.jooq.impl.DSL.using;
 
 @NullMarked
 class SQLUtilTest {
@@ -93,7 +93,67 @@ class SQLUtilTest {
         }
     }
 
+    @Nested
+    class RoleOid {
+        @Test
+        @DisplayName("should look up the role by its exact name")
+        void shouldLookUpTheRoleByItsExactName() {
+            // given / when
+            var result = SQLUtil.roleOid("App");
+
+            // then
+            assertThat(render(result)).isEqualTo("pg_catalog.quote_ident(?)::regrole");
+            assertThat(bindValues(result)).containsExactly("App");
+        }
+    }
+
+    @Nested
+    class NamespaceOid {
+        @Test
+        @DisplayName("should look up the schema by its exact name")
+        void shouldLookUpTheSchemaByItsExactName() {
+            // given / when
+            var result = SQLUtil.namespaceOid("App");
+
+            // then
+            assertThat(render(result)).isEqualTo("pg_catalog.quote_ident(?)::regnamespace");
+            assertThat(bindValues(result)).containsExactly("App");
+        }
+    }
+
+    @Nested
+    class RoleExists {
+        @Test
+        @DisplayName("should check the role by its exact name without failing for a missing role")
+        void shouldCheckTheRoleByItsExactName() {
+            // given / when
+            var result = SQLUtil.roleExists("App");
+
+            // then
+            assertThat(render(result)).isEqualTo("(pg_catalog.to_regrole(pg_catalog.quote_ident(?)) is not null)");
+            assertThat(bindValues(result)).containsExactly("App");
+        }
+    }
+
+    @Nested
+    class NamespaceExists {
+        @Test
+        @DisplayName("should check the schema by its exact name without failing for a missing schema")
+        void shouldCheckTheSchemaByItsExactName() {
+            // given / when
+            var result = SQLUtil.namespaceExists("App");
+
+            // then
+            assertThat(render(result)).isEqualTo("(pg_catalog.to_regnamespace(pg_catalog.quote_ident(?)) is not null)");
+            assertThat(bindValues(result)).containsExactly("App");
+        }
+    }
+
     private static String render(QueryPart queryPart) {
-        return DSL.using(SQLDialect.POSTGRES).render(queryPart);
+        return using(SQLDialect.POSTGRES).render(queryPart);
+    }
+
+    private static List<Object> bindValues(QueryPart queryPart) {
+        return using(SQLDialect.POSTGRES).extractBindValues(queryPart);
     }
 }
