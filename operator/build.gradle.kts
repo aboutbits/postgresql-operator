@@ -135,6 +135,27 @@ val mockitoAgentProvider = configurations.named("testRuntimeClasspath").map { cl
 tasks.withType<Test>().configureEach {
     // Required for the HelmTest
     dependsOn(helmChartPackage)
+    // The HelmTest reads the chart that `helmChart` copies and `helmChartPackage` packages. The generated CRDs and
+    // `application.yml` are already inputs of this task, through the classes and the resources. These three directories
+    // are the other sources of the chart, so Gradle runs the tests again, and does not take them from the cache, when
+    // only they change. The generated chart itself is no input: Quarkus writes a build timestamp and a varying order of
+    // labels into it, so the tests would never be up to date.
+    inputs.dir(layout.projectDirectory.dir("src/main/helm"))
+        .withPropertyName("helmChartSources")
+        .withPathSensitivity(PathSensitivity.RELATIVE)
+    inputs.dir(layout.projectDirectory.dir("src/main/helm-chart"))
+        .withPropertyName("helmChartTemplates")
+        .withPathSensitivity(PathSensitivity.RELATIVE)
+    inputs.dir(layout.projectDirectory.dir("src/main/kubernetes"))
+        .withPropertyName("kubernetesManifestSources")
+        .withPathSensitivity(PathSensitivity.RELATIVE)
+    // A Quarkus override, such as `QUARKUS_HELM_DESCRIPTION`, `-Dquarkus.console.color=false` or
+    // `-Pquarkus.helm.description`, changes the generated chart, but not the classes, the resources or the directories
+    // above. The whole prefix keeps this list free of maintenance: each `${quarkus.…}` reference in
+    // `quarkus.helm.values` reads another config group.
+    inputs.property("quarkusEnvironmentVariables", providers.environmentVariablesPrefixedBy("QUARKUS_"))
+    inputs.property("quarkusSystemProperties", providers.systemPropertiesPrefixedBy("quarkus."))
+    inputs.property("quarkusGradleProperties", providers.gradlePropertiesPrefixedBy("quarkus."))
 
     jvmArgumentProviders.add(MockitoArgumentProvider(mockitoAgentProvider))
 }
