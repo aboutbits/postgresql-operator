@@ -20,7 +20,7 @@ public final class SQLUtil {
     public static Field<Long> roleOid(String role) {
         return field(
                 // language=SQL
-                "quote_ident({0})::regrole",
+                "pg_catalog.quote_ident({0})::regrole",
                 SQLDataType.BIGINT,
                 val(role)
         );
@@ -30,7 +30,7 @@ public final class SQLUtil {
     public static Field<Long> namespaceOid(@Nullable String schema) {
         return field(
                 // language=SQL
-                "quote_ident({0})::regnamespace",
+                "pg_catalog.quote_ident({0})::regnamespace",
                 SQLDataType.BIGINT,
                 val(schema)
         );
@@ -40,7 +40,7 @@ public final class SQLUtil {
     public static Condition roleExists(String role) {
         return condition(
                 // language=SQL
-                "to_regrole(quote_ident({0})) is not null",
+                "pg_catalog.to_regrole(pg_catalog.quote_ident({0})) is not null",
                 val(role)
         );
     }
@@ -50,7 +50,7 @@ public final class SQLUtil {
     public static Condition namespaceExists(String schema) {
         return condition(
                 // language=SQL
-                "to_regnamespace(quote_ident({0})) is not null",
+                "pg_catalog.to_regnamespace(pg_catalog.quote_ident({0})) is not null",
                 val(schema)
         );
     }

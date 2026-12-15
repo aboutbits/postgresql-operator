@@ -102,7 +102,7 @@ class SQLUtilTest {
             var result = SQLUtil.roleOid("App");
 
             // then
-            assertThat(render(result)).isEqualTo("quote_ident(?)::regrole");
+            assertThat(render(result)).isEqualTo("pg_catalog.quote_ident(?)::regrole");
             assertThat(bindValues(result)).containsExactly("App");
         }
     }
@@ -116,7 +116,7 @@ class SQLUtilTest {
             var result = SQLUtil.namespaceOid("App");
 
             // then
-            assertThat(render(result)).isEqualTo("quote_ident(?)::regnamespace");
+            assertThat(render(result)).isEqualTo("pg_catalog.quote_ident(?)::regnamespace");
             assertThat(bindValues(result)).containsExactly("App");
         }
     }
@@ -130,7 +130,7 @@ class SQLUtilTest {
             var result = SQLUtil.roleExists("App");
 
             // then
-            assertThat(render(result)).isEqualTo("(to_regrole(quote_ident(?)) is not null)");
+            assertThat(render(result)).isEqualTo("(pg_catalog.to_regrole(pg_catalog.quote_ident(?)) is not null)");
             assertThat(bindValues(result)).containsExactly("App");
         }
     }
@@ -144,7 +144,7 @@ class SQLUtilTest {
             var result = SQLUtil.namespaceExists("App");
 
             // then
-            assertThat(render(result)).isEqualTo("(to_regnamespace(quote_ident(?)) is not null)");
+            assertThat(render(result)).isEqualTo("(pg_catalog.to_regnamespace(pg_catalog.quote_ident(?)) is not null)");
             assertThat(bindValues(result)).containsExactly("App");
         }
     }
