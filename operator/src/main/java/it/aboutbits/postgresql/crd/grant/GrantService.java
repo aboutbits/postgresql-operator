@@ -109,6 +109,7 @@ public class GrantService {
     }
 
     /// Determines all existing privileges for the specified `role`, when applicable `schema`, and the given `objectType`.
+    /// The privileges of the role on the objects that it owns are left out, as a Grant does not manage them.
     ///
     /// @param tx   The [DSLContext] for database operations.
     /// @param spec The [GrantSpec] containing the specification details.
@@ -134,6 +135,7 @@ public class GrantService {
              * where
              *   d.datname = '<database_name>'
              *   and a.grantee = quote_ident('<role_name>')::regrole
+             *   and a.grantee <> d.datdba
              */
             case DATABASE -> tx
                     .select(
@@ -144,7 +146,9 @@ public class GrantService {
                     .crossJoin(Routines.aclexplode(PG_DATABASE.DATACL))
                     .where(
                             PG_DATABASE.DATNAME.eq(database),
-                            ACLEXPLODE.GRANTEE.eq(roleOid(role))
+                            ACLEXPLODE.GRANTEE.eq(roleOid(role)),
+                            // The privileges of the owner on its own object are not managed by a Grant
+                            ACLEXPLODE.GRANTEE.ne(PG_DATABASE.DATDBA)
                     )
                     .fetchGroups(
                             PG_DATABASE.DATNAME,
@@ -159,6 +163,7 @@ public class GrantService {
              * where
              *   s.nspname = '<schema_name>'
              *   and a.grantee = quote_ident('<role_name>')::regrole
+             *   and a.grantee <> s.nspowner
              */
             case SCHEMA -> tx
                     .select(
@@ -169,7 +174,9 @@ public class GrantService {
                     .crossJoin(Routines.aclexplode(PG_NAMESPACE.NSPACL))
                     .where(
                             PG_NAMESPACE.NSPNAME.eq(schema),
-                            ACLEXPLODE.GRANTEE.eq(roleOid(role))
+                            ACLEXPLODE.GRANTEE.eq(roleOid(role)),
+                            // The privileges of the owner on its own object are not managed by a Grant
+                            ACLEXPLODE.GRANTEE.ne(PG_NAMESPACE.NSPOWNER)
                     )
                     .fetchGroups(
                             PG_NAMESPACE.NSPNAME,
@@ -186,6 +193,7 @@ public class GrantService {
              *   c.relnamespace = quote_ident('<schema_name>')::regnamespace
              *   and c.relkind in ('r', 'p', 'v', 'm', 'f')
              *   and a.grantee = quote_ident('<role_name>')::regrole
+             *   and a.grantee <> c.relowner
              */
             case TABLE -> tx
                     .select(
@@ -204,7 +212,9 @@ public class GrantService {
                                     "m", // Materialized View
                                     "f" // Foreign Table
                             ),
-                            ACLEXPLODE.GRANTEE.eq(roleOid(role))
+                            ACLEXPLODE.GRANTEE.eq(roleOid(role)),
+                            // The privileges of the owner on its own object are not managed by a Grant
+                            ACLEXPLODE.GRANTEE.ne(PG_CLASS.RELOWNER)
                     )
                     .fetchGroups(
                             PG_CLASS.RELNAME,
@@ -220,6 +230,7 @@ public class GrantService {
              *   c.relnamespace = quote_ident('<schema_name>')::regnamespace
              *   and c.relkind = 'S'
              *   and a.grantee = quote_ident('<role_name>')::regrole
+             *   and a.grantee <> c.relowner
              */
             case SEQUENCE -> tx
                     .select(
@@ -234,7 +245,9 @@ public class GrantService {
                             PG_CLASS.RELKIND.eq(
                                     "S" // Sequence
                             ),
-                            ACLEXPLODE.GRANTEE.eq(roleOid(role))
+                            ACLEXPLODE.GRANTEE.eq(roleOid(role)),
+                            // The privileges of the owner on its own object are not managed by a Grant
+                            ACLEXPLODE.GRANTEE.ne(PG_CLASS.RELOWNER)
                     )
                     .fetchGroups(
                             PG_CLASS.RELNAME,
@@ -249,6 +262,7 @@ public class GrantService {
              * where
              *   p.pronamespace = quote_ident('<schema_name>')::regnamespace
              *   and a.grantee = quote_ident('<role_name>')::regrole
+             *   and a.grantee <> p.proowner
              */
             case ROUTINE -> tx
                     .select(
@@ -259,7 +273,9 @@ public class GrantService {
                     .crossJoin(Routines.aclexplode(PG_PROC.PROACL))
                     .where(
                             PG_PROC.PRONAMESPACE.eq(namespaceOid(schema)),
-                            ACLEXPLODE.GRANTEE.eq(roleOid(role))
+                            ACLEXPLODE.GRANTEE.eq(roleOid(role)),
+                            // The privileges of the owner on its own object are not managed by a Grant
+                            ACLEXPLODE.GRANTEE.ne(PG_PROC.PROOWNER)
                     )
                     .fetchGroups(
                             ROUTINE_KEY,
@@ -282,6 +298,7 @@ public class GrantService {
              *     where e.typarray = t.oid
              *   )
              *   and a.grantee = quote_ident('<role_name>')::regrole
+             *   and a.grantee <> t.typowner
              */
             case TYPE -> tx
                     .select(
@@ -293,7 +310,9 @@ public class GrantService {
                     .where(
                             PG_TYPE.TYPNAMESPACE.eq(namespaceOid(schema)),
                             isManagedType(),
-                            ACLEXPLODE.GRANTEE.eq(roleOid(role))
+                            ACLEXPLODE.GRANTEE.eq(roleOid(role)),
+                            // The privileges of the owner on its own object are not managed by a Grant
+                            ACLEXPLODE.GRANTEE.ne(PG_TYPE.TYPOWNER)
                     )
                     .fetchGroups(
                             PG_TYPE.TYPNAME,

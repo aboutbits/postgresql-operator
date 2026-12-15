@@ -1670,8 +1670,8 @@ class GrantReconcilerTest {
             assertThat(grant.getStatus().getPhase()).isEqualTo(CRPhase.READY);
 
             assertThatPrivileges(clusterConnectionDb, grant, "\"Reporting\".calc()", Set.of(EXECUTE));
-            assertThat(roleHasExecute(clusterConnectionDb, databaseName, role.getSpec().getName(), "\"Reporting\".calc()")).isTrue();
-            assertThat(roleHasExecute(clusterConnectionDb, databaseName, role.getSpec().getName(), "reporting.calc()")).isFalse();
+            assertThat(roleHasPrivilege(clusterConnectionDb, databaseName, "has_function_privilege({0}, {1}::regprocedure, 'EXECUTE')", role.getSpec().getName(), "\"Reporting\".calc()")).isTrue();
+            assertThat(roleHasPrivilege(clusterConnectionDb, databaseName, "has_function_privilege({0}, {1}::regprocedure, 'EXECUTE')", role.getSpec().getName(), "reporting.calc()")).isFalse();
 
             // cleanup
             kubernetesClient.resources(Grant.class)
@@ -2260,6 +2260,210 @@ class GrantReconcilerTest {
                     .resource(updatedGrant)
                     .withTimeout(5, TimeUnit.SECONDS)
                     .delete();
+        }
+    }
+
+    @Nested
+    class OwnerTests {
+        @ParameterizedTest
+        @EnumSource(value = GrantObjectType.class, names = {"TABLE", "SEQUENCE", "ROUTINE", "TYPE"})
+        @DisplayName("Should keep the privileges of the role on an unlisted object that it owns")
+        void keepPrivilegesOfOwnerOnUnlistedObject(GrantObjectType objectType) {
+            // given
+            var clusterConnectionMain = given.one()
+                    .clusterConnection()
+                    .returnFirst();
+
+            var database = given.one()
+                    .database()
+                    .withClusterConnectionName(clusterConnectionMain.getMetadata().getName())
+                    .withReclaimPolicy(DELETE)
+                    .returnFirst();
+
+            var clusterConnectionDb = given.one()
+                    .clusterConnection()
+                    .withDatabase(database.getSpec().getName())
+                    .returnFirst();
+
+            var schema = given.one()
+                    .schema()
+                    .withClusterConnectionName(clusterConnectionDb.getMetadata().getName())
+                    .withDatabase(database.getSpec().getName())
+                    .withReclaimPolicy(DELETE)
+                    .returnFirst();
+
+            var role = given.one()
+                    .role()
+                    .withClusterConnectionName(clusterConnectionMain.getMetadata().getName())
+                    .returnFirst();
+
+            var databaseName = database.getSpec().getName();
+            var schemaName = schema.getSpec().getName();
+            var schemaQuoted = quotedName(schemaName);
+            var roleName = role.getSpec().getName();
+
+            var ownedObject = OwnedObject.of(objectType);
+            var ownedObjectName = objectType == ROUTINE
+                    ? routineKey(schemaName, "owned()")
+                    : dsl().render(quotedName(schemaName, "owned"));
+
+            execute(clusterConnectionDb, databaseName, ownedObject.createStatement(), schemaQuoted, quotedName("listed"));
+            execute(clusterConnectionDb, databaseName, ownedObject.createStatement(), schemaQuoted, quotedName("owned"));
+            execute(clusterConnectionDb, databaseName, "alter %s owner to {1}".formatted(ownedObject.reference()), schemaQuoted, quotedName(roleName));
+
+            try {
+                // The revoke gives the object an explicit ACL, which holds the entry of its owner
+                execute(clusterConnectionDb, databaseName, "revoke all on %s from public".formatted(ownedObject.reference()), schemaQuoted);
+
+                // when
+                var grant = given.one()
+                        .grant()
+                        .withClusterConnectionName(clusterConnectionDb.getMetadata().getName())
+                        .withDatabase(databaseName)
+                        .withSchema(schemaName)
+                        .withRole(roleName)
+                        .withObjectType(objectType)
+                        .withObjects("listed")
+                        .withPrivileges(ownedObject.privilege())
+                        .returnFirst();
+
+                // then
+                assertThat(grant.getStatus().getPhase()).isEqualTo(CRPhase.READY);
+                assertThat(roleHasPrivilege(clusterConnectionDb, databaseName, ownedObject.privilegeCheck(), roleName, ownedObjectName)).isTrue();
+
+                // when
+                kubernetesClient.resources(Grant.class)
+                        .resource(grant)
+                        .withTimeout(5, TimeUnit.SECONDS)
+                        .delete();
+
+                // then
+                assertThat(roleHasPrivilege(clusterConnectionDb, databaseName, ownedObject.privilegeCheck(), roleName, ownedObjectName)).isTrue();
+            } finally {
+                // cleanup
+                execute(clusterConnectionDb, databaseName, "drop %s".formatted(ownedObject.reference()), schemaQuoted);
+                execute(clusterConnectionDb, databaseName, "drop %s".formatted(ownedObject.reference().replace("owned", "listed")), schemaQuoted);
+            }
+        }
+
+        @Test
+        @DisplayName("Should keep the privileges of the role on the schema that it owns when the Grant is deleted")
+        void keepPrivilegesOfOwnerOnSchema() {
+            // given
+            var clusterConnectionMain = given.one()
+                    .clusterConnection()
+                    .returnFirst();
+
+            var database = given.one()
+                    .database()
+                    .withClusterConnectionName(clusterConnectionMain.getMetadata().getName())
+                    .withReclaimPolicy(DELETE)
+                    .returnFirst();
+
+            var clusterConnectionDb = given.one()
+                    .clusterConnection()
+                    .withDatabase(database.getSpec().getName())
+                    .returnFirst();
+
+            var role = given.one()
+                    .role()
+                    .withClusterConnectionName(clusterConnectionMain.getMetadata().getName())
+                    .returnFirst();
+
+            var databaseName = database.getSpec().getName();
+            var roleName = role.getSpec().getName();
+
+            execute(clusterConnectionDb, databaseName, "create schema {0}", quotedName("owned"));
+            execute(clusterConnectionDb, databaseName, "alter schema {0} owner to {1}", quotedName("owned"), quotedName(roleName));
+
+            try {
+                // The revoke gives the schema an explicit ACL, which holds the entry of its owner
+                execute(clusterConnectionDb, databaseName, "revoke all on schema {0} from public", quotedName("owned"));
+
+                // when
+                var grant = given.one()
+                        .grant()
+                        .withClusterConnectionName(clusterConnectionDb.getMetadata().getName())
+                        .withDatabase(databaseName)
+                        .withSchema("owned")
+                        .withRole(roleName)
+                        .withObjectType(SCHEMA)
+                        .withPrivileges(USAGE)
+                        .returnFirst();
+
+                // then
+                assertThat(grant.getStatus().getPhase()).isEqualTo(CRPhase.READY);
+
+                // when
+                kubernetesClient.resources(Grant.class)
+                        .resource(grant)
+                        .withTimeout(5, TimeUnit.SECONDS)
+                        .delete();
+
+                // then
+                assertThat(roleHasPrivilege(clusterConnectionDb, databaseName, "has_schema_privilege({0}, {1}, 'USAGE')", roleName, "owned")).isTrue();
+                assertThat(roleHasPrivilege(clusterConnectionDb, databaseName, "has_schema_privilege({0}, {1}, 'CREATE')", roleName, "owned")).isTrue();
+            } finally {
+                // cleanup
+                execute(clusterConnectionDb, databaseName, "drop schema {0}", quotedName("owned"));
+            }
+        }
+
+        @Test
+        @DisplayName("Should keep the privileges of the role on the database that it owns when the Grant is deleted")
+        void keepPrivilegesOfOwnerOnDatabase() {
+            // given
+            var clusterConnectionMain = given.one()
+                    .clusterConnection()
+                    .returnFirst();
+
+            var database = given.one()
+                    .database()
+                    .withClusterConnectionName(clusterConnectionMain.getMetadata().getName())
+                    .withReclaimPolicy(DELETE)
+                    .returnFirst();
+
+            var role = given.one()
+                    .role()
+                    .withClusterConnectionName(clusterConnectionMain.getMetadata().getName())
+                    .returnFirst();
+
+            var databaseName = database.getSpec().getName();
+            var mainDatabaseName = clusterConnectionMain.getSpec().getDatabase();
+            var roleName = role.getSpec().getName();
+
+            execute(clusterConnectionMain, mainDatabaseName, "alter database {0} owner to {1}", quotedName(databaseName), quotedName(roleName));
+
+            try {
+                // The revoke gives the database an explicit ACL, which holds the entry of its owner
+                execute(clusterConnectionMain, mainDatabaseName, "revoke all on database {0} from public", quotedName(databaseName));
+
+                // when
+                var grant = given.one()
+                        .grant()
+                        .withClusterConnectionName(clusterConnectionMain.getMetadata().getName())
+                        .withDatabase(databaseName)
+                        .withRole(roleName)
+                        .withObjectType(DATABASE)
+                        .withPrivileges(CONNECT)
+                        .returnFirst();
+
+                // then
+                assertThat(grant.getStatus().getPhase()).isEqualTo(CRPhase.READY);
+
+                // when
+                kubernetesClient.resources(Grant.class)
+                        .resource(grant)
+                        .withTimeout(5, TimeUnit.SECONDS)
+                        .delete();
+
+                // then
+                assertThat(roleHasPrivilege(clusterConnectionMain, mainDatabaseName, "has_database_privilege({0}, {1}, 'CONNECT')", roleName, databaseName)).isTrue();
+                assertThat(roleHasPrivilege(clusterConnectionMain, mainDatabaseName, "has_database_privilege({0}, {1}, 'CREATE')", roleName, databaseName)).isTrue();
+            } finally {
+                // cleanup
+                execute(clusterConnectionMain, mainDatabaseName, "alter database {0} owner to current_user", quotedName(databaseName));
+            }
         }
     }
 
@@ -2870,26 +3074,6 @@ class GrantReconcilerTest {
         }
     }
 
-    /// Whether the role can execute the routine, as PostgreSQL itself reports it, independent of the ACL reader of
-    /// [GrantService].
-    private boolean roleHasExecute(
-            ClusterConnection clusterConnection,
-            String databaseName,
-            String roleName,
-            String routineKey
-    ) {
-        try (var dsl = postgreSQLContextFactory.getDSLContext(clusterConnection, databaseName)) {
-            return Objects.equals(
-                    dsl.fetchValue(
-                            "select has_function_privilege({0}, {1}::regprocedure, 'EXECUTE')",
-                            val(roleName),
-                            val(routineKey)
-                    ),
-                    true
-            );
-        }
-    }
-
     /// A [DSLContext] without a connection, to render names as SQL.
     private static DSLContext dsl() {
         return using(SQLDialect.POSTGRES);
@@ -2930,6 +3114,47 @@ class GrantReconcilerTest {
                     ),
                     true
             );
+        }
+    }
+
+    /// The SQL for an object named `{1}` in the schema `{0}`, for [OwnerTests#keepPrivilegesOfOwnerOnUnlistedObject].
+    /// Its reference names the object `owned`.
+    private record OwnedObject(
+            String createStatement,
+            String reference,
+            Privilege privilege,
+            String privilegeCheck
+    ) {
+        static OwnedObject of(GrantObjectType objectType) {
+            return switch (objectType) {
+                case TABLE -> new OwnedObject(
+                        "create table {0}.{1} (id integer)",
+                        "table {0}.owned",
+                        SELECT,
+                        "has_table_privilege({0}, {1}, 'SELECT')"
+                );
+                case SEQUENCE -> new OwnedObject(
+                        "create sequence {0}.{1}",
+                        "sequence {0}.owned",
+                        USAGE,
+                        "has_sequence_privilege({0}, {1}, 'USAGE')"
+                );
+                case ROUTINE -> new OwnedObject(
+                        "create function {0}.{1}() returns integer language sql as 'select 1'",
+                        "function {0}.owned()",
+                        EXECUTE,
+                        "has_function_privilege({0}, {1}::regprocedure, 'EXECUTE')"
+                );
+                case TYPE -> new OwnedObject(
+                        "create type {0}.{1} as enum ('a')",
+                        "type {0}.owned",
+                        USAGE,
+                        "has_type_privilege({0}, {1}, 'USAGE')"
+                );
+                case DATABASE, SCHEMA -> throw new IllegalArgumentException(
+                        "No owned object for the objectType [objectType=%s]".formatted(objectType)
+                );
+            };
         }
     }
 

@@ -72,6 +72,13 @@ PostgreSQL does not allow privileges on array and multirange types, and the oper
 If `objects` is empty, the operator skips these types.
 If `objects` lists one of them, the `Grant` goes to the error status, as for a type that does not exist.
 
+### Owned Objects
+
+The operator does not manage the privileges of a role on the objects that it owns.
+It never revokes them, also not on delete, and it does not grant them one by one.
+The status message of the `Grant` names the owned objects.
+If `objects` is empty, the statement `grant ... on all ... in schema` for tables, sequences and routines also covers the owned objects.
+
 ### ResourceRef (`clusterRef`)
 
 | Field       | Type     | Description                                                                                        | Required |

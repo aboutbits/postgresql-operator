@@ -438,7 +438,7 @@ public class GrantReconciler
 
         String message = null;
         if (!ownedObjects.isEmpty()) {
-            message = "The role is the owner of the listed %s objects and thus we did not need to grant or revoke any privileges from them. [resource=%s/%s]%n  • %s".formatted(
+            message = "The role is the owner of the listed %s objects, so the Operator does not manage its privileges on them and did not grant or revoke them explicitly [resource=%s/%s]%n  • %s".formatted(
                     objectType,
                     namespace,
                     name,
