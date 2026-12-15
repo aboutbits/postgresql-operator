@@ -102,6 +102,19 @@ public enum GrantObjectType {
         );
     }
 
+    /// The privileges that PostgreSQL gives `PUBLIC` on an object of this objectType without an explicit ACL, as
+    /// `acldefault` gives them.
+    ///
+    /// [PostgreSQL: Documentation: Summary of Access Privileges](https://www.postgresql.org/docs/18/ddl-priv.html#PRIVILEGES-SUMMARY-TABLE)
+    public Set<Privilege> builtInPublicPrivileges() {
+        return switch (this) {
+            case DATABASE -> Set.of(CONNECT, TEMPORARY);
+            case ROUTINE -> Set.of(EXECUTE);
+            case TYPE -> Set.of(USAGE);
+            case SCHEMA, TABLE, SEQUENCE -> Set.of();
+        };
+    }
+
     /// Whether PostgreSQL supports `grant <privileges> on all <objectType>s in schema <schema>` for this objectType.
     public boolean supportsGrantOnAll() {
         return this == TABLE || this == SEQUENCE || this == ROUTINE;

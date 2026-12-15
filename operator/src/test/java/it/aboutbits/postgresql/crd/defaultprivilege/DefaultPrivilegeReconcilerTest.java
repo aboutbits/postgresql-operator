@@ -900,7 +900,7 @@ class DefaultPrivilegeReconcilerTest {
     @Nested
     class GlobalAndPublicTests {
         @Test
-        @DisplayName("Should revoke the built-in global default EXECUTE of public on new routines, and keep it revoked after the delete")
+        @DisplayName("Should revoke the built-in global default EXECUTE of public on new routines, and not grant it back on delete")
         void revokeGlobalDefaultPrivilegeFromPublicOnRoutines() {
             // given
             var clusterConnectionMain = given.one()
@@ -976,9 +976,8 @@ class DefaultPrivilegeReconcilerTest {
 
                 assertThat(publicHasExecute(clusterConnectionDb, databaseName, "\"test_owner_schema\".created_after_delete()")).isFalse();
             } finally {
-                // cleanup: delete the DefaultPrivilege first, as its delete after the restore would revoke the built-in
-                // default privilege again; drop the schema and restore the built-in default privilege, else PostgreSQL
-                // cannot drop the owner role
+                // cleanup: delete the DefaultPrivilege, drop the schema and restore the built-in default privilege, else
+                // PostgreSQL cannot drop the owner role
                 defaultPrivileges
                         .withTimeout(5, TimeUnit.SECONDS)
                         .delete();
@@ -988,8 +987,8 @@ class DefaultPrivilegeReconcilerTest {
         }
 
         @Test
-        @DisplayName("Should read the built-in global default USAGE of public on new types, and revoke it when the DefaultPrivilege is deleted")
-        void readAndRevokeBuiltInGlobalDefaultPrivilegeOfPublicOnTypes() {
+        @DisplayName("Should read the built-in global default USAGE of public on new types, and keep it when the DefaultPrivilege is deleted")
+        void readAndKeepBuiltInGlobalDefaultPrivilegeOfPublicOnTypes() {
             // given
             var clusterConnectionMain = given.one()
                     .clusterConnection()
@@ -1055,19 +1054,19 @@ class DefaultPrivilegeReconcilerTest {
                         .withTimeout(5, TimeUnit.SECONDS)
                         .delete();
 
-                // then: the delete revokes the privileges of the spec, also the built-in ones
-                assertThatNoDefaultPrivileges(
+                // then: the delete never revokes a built-in default privilege of public
+                assertThatDefaultPrivileges(
                         clusterConnectionDb,
-                        defaultPrivilege
+                        defaultPrivilege,
+                        Set.of(USAGE)
                 );
 
                 createTypeAsOwner(clusterConnectionDb, databaseName, owner, ownerSchema, "created_after_delete");
 
-                assertThat(publicHasTypeUsage(clusterConnectionDb, databaseName, "\"test_owner_schema\".created_after_delete")).isFalse();
+                assertThat(publicHasTypeUsage(clusterConnectionDb, databaseName, "\"test_owner_schema\".created_after_delete")).isTrue();
             } finally {
-                // cleanup: delete the DefaultPrivilege first, as its delete after the restore would revoke the built-in
-                // default privilege again; drop the schema and restore the built-in default privilege, else PostgreSQL
-                // cannot drop the owner role
+                // cleanup: delete the DefaultPrivilege, drop the schema and restore the built-in default privilege, else
+                // PostgreSQL cannot drop the owner role
                 defaultPrivileges
                         .withTimeout(5, TimeUnit.SECONDS)
                         .delete();
@@ -1134,7 +1133,70 @@ class DefaultPrivilegeReconcilerTest {
         }
 
         @Test
-        @DisplayName("Should grant the built-in global default EXECUTE back to public after a revoke")
+        @DisplayName("Should revoke the global default SELECT of public on tables on delete, as tables have no built-in default privileges of public")
+        void globalDefaultPrivilegeOfPublicOnTablesRevokedOnDelete() {
+            // given
+            var clusterConnectionMain = given.one()
+                    .clusterConnection()
+                    .returnFirst();
+
+            var database = given.one()
+                    .database()
+                    .withClusterConnectionName(clusterConnectionMain.getMetadata().getName())
+                    .withReclaimPolicy(DELETE)
+                    .returnFirst();
+
+            var clusterConnectionDb = given.one()
+                    .clusterConnection()
+                    .withDatabase(database.getSpec().getName())
+                    .returnFirst();
+
+            var defaultPrivilegeName = "test-default-privilege-public-tables";
+            var defaultPrivileges = kubernetesClient.resources(DefaultPrivilege.class)
+                    .withName(defaultPrivilegeName);
+
+            try {
+                // when
+                var defaultPrivilege = given.one()
+                        .defaultPrivilege()
+                        .withName(defaultPrivilegeName)
+                        .withClusterConnectionName(clusterConnectionDb.getMetadata().getName())
+                        .withDatabase(database.getSpec().getName())
+                        .withoutSchema()
+                        .withRole(PUBLIC_ROLE)
+                        .withObjectType(TABLE)
+                        .withPrivileges(SELECT)
+                        .returnFirst();
+
+                // then
+                assertThat(defaultPrivilege.getStatus().getPhase()).isEqualTo(CRPhase.READY);
+
+                assertThatDefaultPrivileges(
+                        clusterConnectionDb,
+                        defaultPrivilege,
+                        Set.of(SELECT)
+                );
+
+                // when: DefaultPrivilege CR instance delete
+                defaultPrivileges
+                        .withTimeout(5, TimeUnit.SECONDS)
+                        .delete();
+
+                // then
+                assertThatNoDefaultPrivileges(
+                        clusterConnectionDb,
+                        defaultPrivilege
+                );
+            } finally {
+                // cleanup
+                defaultPrivileges
+                        .withTimeout(5, TimeUnit.SECONDS)
+                        .delete();
+            }
+        }
+
+        @Test
+        @DisplayName("Should grant the built-in global default EXECUTE back to public after a revoke, and keep it on delete")
         void grantGlobalDefaultPrivilegeBackToPublicOnRoutines() {
             // given
             var clusterConnectionMain = given.one()
@@ -1208,14 +1270,13 @@ class DefaultPrivilegeReconcilerTest {
                         .withTimeout(5, TimeUnit.SECONDS)
                         .delete();
 
-                // then: the delete revokes the default privileges of public, also the built-in EXECUTE
+                // then: the delete never revokes a built-in default privilege of public
                 createRoutineAsOwner(clusterConnectionDb, databaseName, owner, ownerSchema, "created_after_delete");
 
-                assertThat(publicHasExecute(clusterConnectionDb, databaseName, "\"test_owner_schema\".created_after_delete()")).isFalse();
+                assertThat(publicHasExecute(clusterConnectionDb, databaseName, "\"test_owner_schema\".created_after_delete()")).isTrue();
             } finally {
-                // cleanup: delete the DefaultPrivilege first, as its delete after the restore would revoke the built-in
-                // default privilege again; drop the schema and restore the built-in default privilege, else PostgreSQL
-                // cannot drop the owner role
+                // cleanup: delete the DefaultPrivilege, drop the schema and restore the built-in default privilege, else
+                // PostgreSQL cannot drop the owner role
                 defaultPrivileges
                         .withTimeout(5, TimeUnit.SECONDS)
                         .delete();
@@ -1225,7 +1286,7 @@ class DefaultPrivilegeReconcilerTest {
         }
 
         @Test
-        @DisplayName("Should give public EXECUTE on the new routines of a schema with a schema DefaultPrivilege, while a global one revokes it")
+        @DisplayName("Should give public EXECUTE on the new routines of a schema with a schema DefaultPrivilege, while a global one revokes it, and revoke it on delete")
         void schemaDefaultPrivilegeForPublicNextToGlobalRevoke() {
             // given
             var clusterConnectionMain = given.one()
@@ -1297,15 +1358,21 @@ class DefaultPrivilegeReconcilerTest {
                 assertThat(publicHasExecute(clusterConnectionDb, databaseName, "\"test_granted_schema\".calc()")).isTrue();
                 assertThat(publicHasExecute(clusterConnectionDb, databaseName, "\"test_other_schema\".calc()")).isFalse();
 
-                // cleanup
+                // when
                 kubernetesClient.resources(DefaultPrivilege.class)
                         .resource(schemaDefaultPrivilege)
                         .withTimeout(5, TimeUnit.SECONDS)
                         .delete();
+
+                // then: an entry of a schema has no built-in default privileges, so its delete revokes EXECUTE
+                assertThatNoDefaultPrivileges(clusterConnectionDb, schemaDefaultPrivilege);
+
+                createRoutineAsOwner(clusterConnectionDb, databaseName, owner, grantedSchema, "created_after_delete");
+
+                assertThat(publicHasExecute(clusterConnectionDb, databaseName, "\"test_granted_schema\".created_after_delete()")).isFalse();
             } finally {
-                // cleanup: delete the global DefaultPrivilege first, as its delete after the restore would revoke the
-                // built-in default privilege again; drop the schemas and restore the built-in default privilege, else
-                // PostgreSQL cannot drop the owner role
+                // cleanup: delete the global DefaultPrivilege, drop the schemas and restore the built-in default
+                // privilege, else PostgreSQL cannot drop the owner role
                 globalDefaultPrivileges
                         .withTimeout(5, TimeUnit.SECONDS)
                         .delete();

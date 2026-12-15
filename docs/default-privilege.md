@@ -78,9 +78,9 @@ spec:
 ```
 
 Deleting a `DefaultPrivilege` revokes its privileges.
-Deleting a global `DefaultPrivilege` for `public` also revokes the built-in default privileges; one with a `schema` revokes only its privileges in that schema.
-Deleting a `DefaultPrivilege` never restores the built-in default privileges.
-To restore them, create a global `DefaultPrivilege` for `public` with these privileges and keep it: deleting it revokes them again.
+Deleting a global `DefaultPrivilege` for `public` never revokes the built-in default privileges: it revokes only the privileges beyond them.
+Deleting a `DefaultPrivilege` does not grant back a built-in default privilege that it revoked.
+To restore it, create a global `DefaultPrivilege` for `public` with this privilege.
 
 > [!NOTE]
 > While a revoked built-in default privilege stays in place, PostgreSQL cannot drop the `owner` role.

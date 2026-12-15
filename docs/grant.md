@@ -109,7 +109,18 @@ spec:
 ```
 
 Only the owner of an object, a superuser, or a role that inherits the owner's privileges can revoke a built-in privilege of `PUBLIC`.
-If the admin role cannot, the `Grant` goes to the error status, and its delete waits with an error message, see [Admin privileges](cluster-connection.md#admin-privileges).
+If the admin role cannot, the `Grant` goes to the error status, see [Admin privileges](cluster-connection.md#admin-privileges).
+
+The initial privileges of an object (as in `pg_init_privs`, for example `usage` of `PUBLIC` on the schema `public`) count as built-in privileges too.
+The operator revokes a built-in privilege of `PUBLIC` only on the objects that the `Grant` lists, or on all objects when `objects` is empty.
+It never revokes a built-in privilege of `PUBLIC` on an unlisted object or on delete:
+
+- A `Grant` for `public` with `objects: [calc]` sets exactly its `privileges` on `calc`.
+  On the other routines of the schema, it revokes only the privileges beyond the built-in ones, so `PUBLIC` keeps `execute` there.
+- Deleting a `Grant` for `public` revokes only the privileges beyond the built-in ones.
+  For example, it revokes `select` on a table, but `PUBLIC` keeps `connect` and `temporary` on the database, `execute` on routines and `usage` on types.
+- Deleting a `Grant` does not grant back a built-in privilege that the `Grant` revoked.
+  To restore it, create a `Grant` for `public` with this privilege.
 
 New routines and types also get the built-in privileges.
 To revoke them on new objects too, use a global [`DefaultPrivilege`](default-privilege.md#public) for `public`.
@@ -117,13 +128,7 @@ To revoke them on new objects too, use a global [`DefaultPrivilege`](default-pri
 > [!WARNING]
 > A `Grant` manages all privileges of its role on the objects of its `objectType` in its schema, not only on the listed `objects`.
 > The operator revokes the privileges of the role on all other objects of that `objectType` in the schema.
-> For `public`, this includes the built-in privileges.
->
-> - A `Grant` for `public` with `objects: [calc]` revokes `execute` from `PUBLIC` on all other routines in the schema.
->   This includes the routines of extensions, for example `pgcrypto`.
-> - Deleting a `Grant` for `public` revokes the privileges of `PUBLIC` on all objects of the `objectType` in the schema.
-> - Deleting a `Grant` never restores the built-in privileges.
->   To restore them, create a `Grant` for `public` with these privileges and keep it: deleting it revokes them again.
+> For `public`, it revokes there only the privileges beyond the built-in ones.
 
 ### Applied Privileges
 

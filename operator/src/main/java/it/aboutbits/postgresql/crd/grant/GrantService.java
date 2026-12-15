@@ -9,6 +9,7 @@ import org.jooq.DSLContext;
 import org.jooq.DataType;
 import org.jooq.Field;
 import org.jooq.QueryPart;
+import org.jooq.Table;
 import org.jooq.impl.SQLDataType;
 import org.jspecify.annotations.NullMarked;
 import org.jspecify.annotations.Nullable;
@@ -22,6 +23,7 @@ import java.util.Objects;
 import java.util.Set;
 import java.util.stream.Collectors;
 
+import static it.aboutbits.postgresql.core.SQLUtil.PUBLIC_ROLE;
 import static it.aboutbits.postgresql.core.SQLUtil.aclOfGrantee;
 import static it.aboutbits.postgresql.core.SQLUtil.isPublicRole;
 import static it.aboutbits.postgresql.core.SQLUtil.namespaceExists;
@@ -32,11 +34,13 @@ import static it.aboutbits.postgresql.core.SQLUtil.roleOid;
 import static it.aboutbits.postgresql.core.infrastructure.persistence.Tables.ACLEXPLODE;
 import static it.aboutbits.postgresql.core.infrastructure.persistence.Tables.PG_CLASS;
 import static it.aboutbits.postgresql.core.infrastructure.persistence.Tables.PG_DATABASE;
+import static it.aboutbits.postgresql.core.infrastructure.persistence.Tables.PG_INIT_PRIVS;
 import static it.aboutbits.postgresql.core.infrastructure.persistence.Tables.PG_NAMESPACE;
 import static it.aboutbits.postgresql.core.infrastructure.persistence.Tables.PG_PROC;
 import static it.aboutbits.postgresql.core.infrastructure.persistence.Tables.PG_TYPE;
 import static it.aboutbits.postgresql.crd.grant.GrantObjectType.ROUTINE;
 import static org.jooq.impl.DSL.field;
+import static org.jooq.impl.DSL.inline;
 import static org.jooq.impl.DSL.noCondition;
 import static org.jooq.impl.DSL.notExists;
 import static org.jooq.impl.DSL.one;
@@ -158,6 +162,100 @@ public class GrantService {
                         Collectors.groupingBy(
                                 CurrentPrivilege::privilege,
                                 Collectors.mapping(CurrentPrivilege::grantor, Collectors.toUnmodifiableSet())
+                        )
+                ));
+    }
+
+    /// The initial privileges of `PUBLIC` on the objects of the `objectType` in the scope of the spec, as `pg_init_privs`
+    /// records them, for example `USAGE` on the schema `public`. Databases have no initial privileges.
+    ///
+    /// @return a map with the same keys as [#determineCurrentObjectPrivileges]
+    public Map<String, Set<Privilege>> determineInitialPublicPrivileges(
+            DSLContext tx,
+            GrantSpec spec
+    ) {
+        var schema = spec.getSchema();
+
+        return switch (spec.getObjectType()) {
+            case DATABASE -> Map.of();
+            case SCHEMA -> fetchInitialPublicPrivileges(
+                    tx,
+                    PG_NAMESPACE,
+                    PG_NAMESPACE.OID,
+                    PG_NAMESPACE.NSPNAME,
+                    PG_NAMESPACE.NSPNAME.eq(schema)
+            );
+            case TABLE, SEQUENCE -> fetchInitialPublicPrivileges(
+                    tx,
+                    PG_CLASS,
+                    PG_CLASS.OID,
+                    PG_CLASS.RELNAME,
+                    PG_CLASS.RELNAMESPACE.eq(namespaceOid(schema))
+            );
+            case ROUTINE -> fetchInitialPublicPrivileges(
+                    tx,
+                    PG_PROC,
+                    PG_PROC.OID,
+                    ROUTINE_KEY,
+                    PG_PROC.PRONAMESPACE.eq(namespaceOid(schema))
+            );
+            case TYPE -> fetchInitialPublicPrivileges(
+                    tx,
+                    PG_TYPE,
+                    PG_TYPE.OID,
+                    PG_TYPE.TYPNAME,
+                    PG_TYPE.TYPNAMESPACE.eq(namespaceOid(schema))
+            );
+        };
+    }
+
+    private static Map<String, Set<Privilege>> fetchInitialPublicPrivileges(
+            DSLContext tx,
+            Table<?> catalog,
+            Field<Long> objectOid,
+            Field<String> objectKey,
+            Condition scope
+    ) {
+        /*
+         * select
+         *   n.nspname, -- the key of the object, as in fetchCurrentPrivileges
+         *   a.privilege_type
+         * from pg_catalog.pg_namespace n -- the catalog of the objectType
+         * join pg_catalog.pg_init_privs i
+         *   on i.objoid = n.oid
+         *   and i.classoid = 'pg_catalog.pg_namespace'::regclass
+         *   and i.objsubid = 0
+         * cross join aclexplode(i.initprivs) a
+         * where
+         *   n.nspname = '<schema_name>' -- the scope of the objectType
+         *   and a.grantee = 0 -- public
+         */
+        return tx
+                .select(
+                        objectKey,
+                        ACLEXPLODE.PRIVILEGE_TYPE
+                )
+                .from(catalog)
+                .join(PG_INIT_PRIVS).on(
+                        PG_INIT_PRIVS.OBJOID.eq(objectOid),
+                        PG_INIT_PRIVS.CLASSOID.eq(field(
+                                // language=SQL
+                                "{0}::regclass",
+                                OID_DATA_TYPE,
+                                inline(catalog.getQualifiedName().unquotedName().toString())
+                        )),
+                        PG_INIT_PRIVS.OBJSUBID.eq(0)
+                )
+                .crossJoin(Routines.aclexplode(PG_INIT_PRIVS.INITPRIVS))
+                .where(
+                        scope,
+                        ACLEXPLODE.GRANTEE.eq(roleOid(PUBLIC_ROLE))
+                )
+                .collect(Collectors.groupingBy(
+                        r -> r.get(objectKey),
+                        Collectors.mapping(
+                                r -> r.get(ACLEXPLODE.PRIVILEGE_TYPE, Privilege.class),
+                                Collectors.toUnmodifiableSet()
                         )
                 ));
     }
