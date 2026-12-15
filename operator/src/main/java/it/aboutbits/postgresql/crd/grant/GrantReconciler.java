@@ -35,6 +35,10 @@ import java.util.stream.Collectors;
 public class GrantReconciler
         extends BaseReconciler<Grant, CRStatus>
         implements Reconciler<Grant>, Cleaner<Grant> {
+    /// The status of a resource must stay small enough for Kubernetes, and a [Grant] with empty `objects` can fail on
+    /// every object of a large schema.
+    private static final int MAX_NOT_APPLIED_LINES_IN_MESSAGE = 100;
+
     private static final String NOT_APPLIED_MESSAGE = "Could not apply the listed privileges, so no grant or revoke of this Grant was applied. PostgreSQL grants a privilege only as a role that holds it with the grant option, such as the owner of the object, and a revoke removes only the grants of that role";
 
     private final GrantService grantService;
@@ -265,14 +269,31 @@ public class GrantReconciler
                 revokedPrivileges
         );
 
-        if (!notAppliedPrivileges.isEmpty()) {
-            throw new PrivilegesNotAppliedException("%s [resource=%s/%s]%n  • %s".formatted(
-                    NOT_APPLIED_MESSAGE,
-                    resource.getMetadata().getNamespace(),
-                    resource.getMetadata().getName(),
-                    String.join("\n  • ", notAppliedPrivileges)
-            ));
+        if (notAppliedPrivileges.isEmpty()) {
+            return;
         }
+
+        var namespace = resource.getMetadata().getNamespace();
+        var name = resource.getMetadata().getName();
+        var notShownCount = notAppliedPrivileges.size() - MAX_NOT_APPLIED_LINES_IN_MESSAGE;
+
+        if (notShownCount > 0) {
+            // The message lists only the first lines, so the log keeps all of them
+            log.warn(
+                    "Could not apply the privileges of Grant [resource={}/{}]\n  • {}",
+                    namespace,
+                    name,
+                    String.join("\n  • ", notAppliedPrivileges)
+            );
+        }
+
+        throw new PrivilegesNotAppliedException("%s [resource=%s/%s]%n  • %s%s".formatted(
+                NOT_APPLIED_MESSAGE,
+                namespace,
+                name,
+                String.join("\n  • ", notAppliedPrivileges.subList(0, Math.min(notAppliedPrivileges.size(), MAX_NOT_APPLIED_LINES_IN_MESSAGE))),
+                notShownCount > 0 ? "%n  and %d more, see the log of the operator".formatted(notShownCount) : ""
+        ));
     }
 
     /// PostgreSQL grants and revokes a privilege only as its grantor. An admin that is neither the owner, a superuser,

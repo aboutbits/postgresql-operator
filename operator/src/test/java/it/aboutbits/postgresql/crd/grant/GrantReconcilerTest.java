@@ -2826,6 +2826,104 @@ class GrantReconcilerTest {
         }
 
         @Test
+        @DisplayName("Should list at most 100 objects in the ERROR message, and count the others")
+        void errorListsAtMostHundredObjects() {
+            // given
+            var clusterConnectionMain = given.one()
+                    .clusterConnection()
+                    .returnFirst();
+
+            var database = given.one()
+                    .database()
+                    .withClusterConnectionName(clusterConnectionMain.getMetadata().getName())
+                    .withReclaimPolicy(DELETE)
+                    .returnFirst();
+
+            var clusterConnectionDb = given.one()
+                    .clusterConnection()
+                    .withDatabase(database.getSpec().getName())
+                    .returnFirst();
+
+            var schema = given.one()
+                    .schema()
+                    .withClusterConnectionName(clusterConnectionDb.getMetadata().getName())
+                    .withDatabase(database.getSpec().getName())
+                    .withReclaimPolicy(DELETE)
+                    .returnFirst();
+
+            var role = given.one()
+                    .role()
+                    .withClusterConnectionName(clusterConnectionMain.getMetadata().getName())
+                    .returnFirst();
+
+            var databaseName = database.getSpec().getName();
+            var schemaName = schema.getSpec().getName();
+            var schemaQuoted = quotedName(schemaName);
+            var routineStatements = """
+                    do $$
+                    declare
+                        i integer;
+                    begin
+                        for i in select pg_catalog.generate_series(1, 101) loop
+                            execute pg_catalog.format('%s function %s.calc_%%s()%s', i);
+                        end loop;
+                    end
+                    $$
+                    """;
+
+            var adminConnection = givenNonOwnerAdminConnection(clusterConnectionMain, clusterConnectionDb, databaseName, schemaQuoted);
+
+            var grantName = "test-grant-at-most-hundred-objects";
+            var grants = kubernetesClient.resources(Grant.class)
+                    .withName(grantName);
+
+            // The routines are owned by the superuser; the admin holds EXECUTE only through PUBLIC, without the grant option
+            execute(
+                    clusterConnectionDb,
+                    databaseName,
+                    routineStatements.formatted("create", dsl().render(schemaQuoted), " returns integer language sql as ''select 1''")
+            );
+
+            try {
+                // when
+                var grant = given.one()
+                        .grant()
+                        .withName(grantName)
+                        .withClusterConnectionName(adminConnection.getMetadata().getName())
+                        .withDatabase(databaseName)
+                        .withSchema(schemaName)
+                        .withRole(role.getSpec().getName())
+                        .withObjectType(ROUTINE)
+                        .withObjects(List.of())
+                        .withPrivileges(EXECUTE)
+                        .returnFirst();
+
+                // then
+                assertThat(grant)
+                        .isNotNull()
+                        .extracting(Grant::getStatus)
+                        .satisfies(status -> {
+                            assertThat(status.getPhase()).isEqualTo(CRPhase.ERROR);
+                            assertThat(status.getMessage())
+                                    .startsWith("Could not apply the listed privileges")
+                                    .contains("[resource=%s/%s]".formatted(
+                                            grant.getMetadata().getNamespace(),
+                                            grant.getMetadata().getName()
+                                    ))
+                                    .endsWith("%n  and 1 more, see the log of the operator".formatted());
+                            assertThat(Objects.requireNonNull(status.getMessage()).lines().filter(line -> line.startsWith("  • ")))
+                                    .hasSize(100);
+                        });
+            } finally {
+                // cleanup: delete the Grant while its admin can still read the schema
+                grants.withTimeout(5, TimeUnit.SECONDS).delete();
+                execute(clusterConnectionDb, databaseName, routineStatements.formatted("drop", dsl().render(schemaQuoted), ""));
+                execute(clusterConnectionDb, databaseName, "revoke usage on schema {0} from {1}", schemaQuoted, quotedName(NON_OWNER_ADMIN_ROLE));
+                execute(clusterConnectionMain, clusterConnectionMain.getSpec().getDatabase(), "drop role if exists {0}", quotedName(NON_OWNER_ADMIN_ROLE));
+            }
+        }
+
+        @Test
         @DisplayName("Should reconcile to ERROR with one line for a listed object whose grant and whose revoke both fail")
         void errorWhenAdminCannotGrantNorRevokeOnListedObject() {
             // given
