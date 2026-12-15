@@ -95,6 +95,12 @@ public enum DefaultPrivilegeObjectType {
         return name().toLowerCase(Locale.ROOT);
     }
 
+    /// The object type for `acldefault`. For a sequence it is `s`: `pg_default_acl` and [#objectTypeChar] use `S`, but
+    /// `acldefault` reads `S` as a foreign server.
+    public String aclDefaultObjectTypeChar() {
+        return this == SEQUENCE ? "s" : objectTypeChar;
+    }
+
     public Keyword objectType() {
         return keyword(
                 name().toLowerCase(Locale.ROOT)

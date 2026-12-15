@@ -22,6 +22,8 @@ import java.util.Set;
 import java.util.function.Function;
 import java.util.stream.Collectors;
 
+import static it.aboutbits.postgresql.core.SQLUtil.isPublicRole;
+
 @Slf4j
 @RequiredArgsConstructor
 @NullMarked
@@ -157,6 +159,11 @@ public class DefaultPrivilegeReconciler
 
             return DeleteControl.noFinalizerRemoval()
                     .rescheduleAfter(Duration.ofMillis(100));
+        }
+
+        // PUBLIC cannot own default privileges, so there is nothing to revoke, and the owner lookup would fail
+        if (isPublicRole(spec.getOwner())) {
+            return DeleteControl.defaultDelete();
         }
 
         // The owner's default privileges on its own new objects are not managed by a DefaultPrivilege, so the delete revokes none
@@ -318,7 +325,9 @@ public class DefaultPrivilegeReconciler
         return UpdateControl.patchStatus(resource);
     }
 
+    /// Whether the role is the owner. `PUBLIC` cannot own default privileges, so a spec with the owner `public` is an
+    /// error, not an owner as role.
     private static boolean isOwnerItself(DefaultPrivilegeSpec spec) {
-        return spec.getRole().equals(spec.getOwner());
+        return !isPublicRole(spec.getOwner()) && spec.getRole().equals(spec.getOwner());
     }
 }

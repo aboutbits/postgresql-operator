@@ -91,7 +91,8 @@ public final class SQLUtil {
     /// An object without an explicit ACL (`NULL`) has the built-in default ACL of PostgreSQL.
     /// For `PUBLIC`, the built-in default ACL has privileges, for example `EXECUTE` on routines and `USAGE` on types.
     /// Thus for `PUBLIC` the ACL is `coalesce(acl, acldefault(objectTypeChar, owner))`.
-    /// For all other roles the ACL stays as it is, so the result for a named role does not change.
+    /// For all other roles the ACL stays as it is: an object without an explicit ACL gives no entries,
+    /// so the built-in privileges of its owner stay invisible.
     ///
     /// @param objectTypeChar the object type for `acldefault`, see
     ///                       [PostgreSQL: Documentation: System Information Functions](https://www.postgresql.org/docs/current/functions-info.html#FUNCTIONS-ACLITEM-FN-TABLE)
@@ -107,7 +108,7 @@ public final class SQLUtil {
 
         return field(
                 // language=SQL
-                "coalesce({0}, acldefault({1}::\"char\", {2}::oid))",
+                "coalesce({0}, pg_catalog.acldefault({1}::\"char\", {2}::oid))",
                 acl.getDataType(),
                 acl,
                 inline(objectTypeChar),
