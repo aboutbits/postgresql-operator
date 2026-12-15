@@ -13,6 +13,7 @@ import java.util.Set;
 
 import static it.aboutbits.postgresql.core.Privilege.CREATE;
 import static it.aboutbits.postgresql.core.Privilege.DELETE;
+import static it.aboutbits.postgresql.core.Privilege.EXECUTE;
 import static it.aboutbits.postgresql.core.Privilege.INSERT;
 import static it.aboutbits.postgresql.core.Privilege.MAINTAIN;
 import static it.aboutbits.postgresql.core.Privilege.REFERENCES;
@@ -54,6 +55,20 @@ public enum DefaultPrivilegeObjectType {
                     USAGE,
                     SELECT,
                     UPDATE
+            )
+    ),
+    /// Functions, procedures, aggregate functions and window functions.
+    ROUTINE(
+            "f",
+            List.of(
+                    EXECUTE
+            )
+    ),
+    /// All types and domains.
+    TYPE(
+            "T",
+            List.of(
+                    USAGE
             )
     );
 

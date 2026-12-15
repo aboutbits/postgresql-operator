@@ -315,10 +315,10 @@ Three consequences are worth knowing:
   The positioning is correct for every scalar column, because the generated code uses no generics, collections, maps or forced types with inner
   classes.  
   Keep the `includes` list free of such objects, or review the annotation positions after a regeneration.
-- The positioning is wrong for the six array columns.  
+- The positioning is wrong for every array column.  
   Java applies a `TYPE_USE` annotation written before an array type to the element type, and NullAway drops array-dimension annotations in `JSpecifyMode`.  
   So `@Nullable String[] getNspacl()` reads as a non-null array of nullable strings, while the column is a nullable array of non-null strings.  
-  The six accessors are `getNspacl`, `getDatacl`, `getRelacl`, `getReloptions`, `getSetconfig` and `getDefaclacl`.  
+  This applies to every accessor of an array column, for example `getNspacl`, `getRelacl`, `getDefaclacl`, `getProacl` and `getTypacl`.  
   No operator code calls them today, because the operator uses the table field constants and `Routines.aclexplode` instead.  
   A declaration annotation for `nullableAnnotationType` would fix the positioning, because such an annotation always applies to the method. That is a design change.
 - Every generated class carries `@SuppressWarnings({"all", ...})`, which Error Prone honours.  

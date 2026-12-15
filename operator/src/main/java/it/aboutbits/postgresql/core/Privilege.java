@@ -26,6 +26,7 @@ public enum Privilege {
     CREATE(null),
     CONNECT(null),
     TEMPORARY(null),
+    EXECUTE(null),
     USAGE(null),
     MAINTAIN(17);
 

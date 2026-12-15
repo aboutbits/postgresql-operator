@@ -76,6 +76,8 @@ public class DefaultPrivilegeService {
          *   --d.defaclobjtype = 'n' -- For schema
          *   --d.defaclobjtype = 'r' -- For table/view
          *   --d.defaclobjtype = 'S' -- For sequence
+         *   --d.defaclobjtype = 'f' -- For routine
+         *   --d.defaclobjtype = 'T' -- For type
          *   --and d.defaclnamespace = quote_ident('<schema_name>')::regnamespace -- Only if d.defaclobjtype is not 'n' (schema)
          *   and a.grantee = quote_ident('<role_name>')::regrole
          */

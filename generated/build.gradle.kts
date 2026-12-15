@@ -39,8 +39,11 @@ jooq {
                 | pg_db_role_setting
                 | pg_default_acl
                 | pg_get_userbyid
+                | pg_init_privs
                 | pg_namespace
+                | pg_proc
                 | pg_roles
+                | pg_type
                 | shobj_description
                 """.trimIndent()
                 excludes = """
@@ -57,11 +60,12 @@ jooq {
                 // See https://github.com/jOOQ/jOOQ/issues/10759
                 // The positioning is correct for every scalar column, as our generated code is not using any generics,
                 // collections, maps or forced types with inner classes.
-                // The positioning is wrong for the six array columns. Java applies a TYPE_USE annotation written before
+                // The positioning is wrong for every array column. Java applies a TYPE_USE annotation written before
                 // an array type to the element type, and NullAway drops array-dimension annotations in JSpecifyMode.
                 // So "@Nullable String[] getNspacl()" reads as a non-null array of nullable strings, while the column is
                 // a nullable array of non-null strings.
-                // The six accessors are getNspacl, getDatacl, getRelacl, getReloptions, getSetconfig and getDefaclacl.
+                // This applies to every accessor of an array column, for example getNspacl, getRelacl, getDefaclacl,
+                // getProacl and getTypacl.
                 // No operator code calls them today, as the operator uses the table field constants and Routines.aclexplode.
                 // A declaration annotation for nullableAnnotationType would fix the positioning, as such an annotation
                 // always applies to the method. That is a design change, not a comment fix.

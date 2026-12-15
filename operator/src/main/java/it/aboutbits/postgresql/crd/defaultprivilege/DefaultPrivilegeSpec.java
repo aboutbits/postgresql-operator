@@ -80,6 +80,8 @@ public class DefaultPrivilegeSpec {
     /// - `schema`
     /// - `table`
     /// - `sequence`
+    /// - `routine` (functions, procedures, aggregate functions and window functions)
+    /// - `type` (all types and domains)
     @Required
     @JsonFormat(with = JsonFormat.Feature.ACCEPT_CASE_INSENSITIVE_VALUES)
     @ValidationRule(
@@ -100,6 +102,7 @@ public class DefaultPrivilegeSpec {
     /// - `references`
     /// - `trigger`
     /// - `create`
+    /// - `execute`
     /// - `usage`
     /// - `maintain`
     @Required

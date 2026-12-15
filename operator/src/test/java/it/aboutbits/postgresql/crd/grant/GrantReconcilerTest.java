@@ -26,6 +26,7 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.EnumSource;
 import org.junit.jupiter.params.provider.MethodSource;
+import org.junit.jupiter.params.provider.ValueSource;
 
 import java.time.OffsetDateTime;
 import java.time.ZoneOffset;
@@ -39,14 +40,17 @@ import java.util.stream.Stream;
 
 import static it.aboutbits.postgresql.core.Privilege.CONNECT;
 import static it.aboutbits.postgresql.core.Privilege.CREATE;
+import static it.aboutbits.postgresql.core.Privilege.EXECUTE;
 import static it.aboutbits.postgresql.core.Privilege.MAINTAIN;
 import static it.aboutbits.postgresql.core.Privilege.SELECT;
 import static it.aboutbits.postgresql.core.Privilege.USAGE;
 import static it.aboutbits.postgresql.core.ReclaimPolicy.DELETE;
 import static it.aboutbits.postgresql.crd.grant.GrantObjectType.DATABASE;
+import static it.aboutbits.postgresql.crd.grant.GrantObjectType.ROUTINE;
 import static it.aboutbits.postgresql.crd.grant.GrantObjectType.SCHEMA;
 import static it.aboutbits.postgresql.crd.grant.GrantObjectType.SEQUENCE;
 import static it.aboutbits.postgresql.crd.grant.GrantObjectType.TABLE;
+import static it.aboutbits.postgresql.crd.grant.GrantObjectType.TYPE;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatExceptionOfType;
 import static org.jooq.impl.DSL.quotedName;
@@ -1413,6 +1417,1057 @@ class GrantReconcilerTest {
     }
 
     @Nested
+    class RoutineTests {
+        @Test
+        @DisplayName("Should grant and revoke privileges on routines identified by name and by argument types")
+        void grantOnRoutine() {
+            // given
+            var now = OffsetDateTime.now(ZoneOffset.UTC);
+
+            var clusterConnectionMain = given.one()
+                    .clusterConnection()
+                    .returnFirst();
+
+            var database = given.one()
+                    .database()
+                    .withClusterConnectionName(clusterConnectionMain.getMetadata().getName())
+                    .withReclaimPolicy(DELETE)
+                    .returnFirst();
+
+            var clusterConnectionDb = given.one()
+                    .clusterConnection()
+                    .withDatabase(database.getSpec().getName())
+                    .returnFirst();
+
+            var schema = given.one()
+                    .schema()
+                    .withClusterConnectionName(clusterConnectionDb.getMetadata().getName())
+                    .withDatabase(database.getSpec().getName())
+                    .withReclaimPolicy(DELETE)
+                    .returnFirst();
+
+            var role = given.one()
+                    .role()
+                    .withClusterConnectionName(clusterConnectionMain.getMetadata().getName())
+                    .returnFirst();
+
+            var databaseName = database.getSpec().getName();
+            var schemaName = schema.getSpec().getName();
+            var schemaQuoted = quotedName(schemaName);
+
+            execute(clusterConnectionDb, databaseName, "create function {0}.single() returns integer language sql as 'select 1'", schemaQuoted);
+            execute(clusterConnectionDb, databaseName, "create function {0}.calc(integer) returns integer language sql as 'select 1'", schemaQuoted);
+            execute(clusterConnectionDb, databaseName, "create function {0}.calc(text) returns integer language sql as 'select 1'", schemaQuoted);
+
+            var singleKey = routineKey(schemaName, "single()");
+            var calcIntegerKey = routineKey(schemaName, "calc(integer)");
+            var calcTextKey = routineKey(schemaName, "calc(text)");
+
+            // when
+            var grant = given.one()
+                    .grant()
+                    .withClusterConnectionName(clusterConnectionDb.getMetadata().getName())
+                    .withDatabase(databaseName)
+                    .withSchema(schemaName)
+                    .withRole(role.getSpec().getName())
+                    .withObjectType(ROUTINE)
+                    .withObjects("single", "calc(int4)")
+                    .withPrivileges(EXECUTE)
+                    .returnFirst();
+
+            // then
+            var expectedStatus = new CRStatus()
+                    .setName("")
+                    .updatePhase(CRPhase.READY)
+                    .setObservedGeneration(1L);
+
+            assertThatGrantHasStatus(
+                    grant,
+                    expectedStatus,
+                    now
+            );
+
+            assertThatPrivileges(clusterConnectionDb, grant, singleKey, Set.of(EXECUTE));
+            assertThatPrivileges(clusterConnectionDb, grant, calcIntegerKey, Set.of(EXECUTE));
+            assertThatNoPrivileges(clusterConnectionDb, grant, calcTextKey);
+
+            // given: objects change, the routines that are no longer listed lose the privilege
+            var spec = grant.getSpec();
+            var initialGeneration = grant.getStatus().getObservedGeneration();
+
+            spec.setObjects(List.of("calc(text)"));
+
+            // when
+            applyGrant(
+                    grant,
+                    g -> g.getStatus().getObservedGeneration() >= initialGeneration + 1
+            );
+
+            // then
+            assertThatNoPrivileges(clusterConnectionDb, grant, singleKey);
+            assertThatNoPrivileges(clusterConnectionDb, grant, calcIntegerKey);
+            assertThatPrivileges(clusterConnectionDb, grant, calcTextKey, Set.of(EXECUTE));
+
+            // when: grant CR instance delete
+            kubernetesClient.resources(Grant.class)
+                    .resource(grant)
+                    .withTimeout(5, TimeUnit.SECONDS)
+                    .delete();
+
+            // then
+            assertThatNoPrivileges(clusterConnectionDb, grant, calcTextKey);
+
+            // cleanup
+            execute(clusterConnectionDb, databaseName, "drop function {0}.single()", schemaQuoted);
+            execute(clusterConnectionDb, databaseName, "drop function {0}.calc(integer)", schemaQuoted);
+            execute(clusterConnectionDb, databaseName, "drop function {0}.calc(text)", schemaQuoted);
+        }
+
+        @Test
+        @DisplayName("Should grant and revoke privileges on all routines: functions, procedures and aggregate functions")
+        void grantOnAllRoutines() {
+            // given
+            var now = OffsetDateTime.now(ZoneOffset.UTC);
+
+            var clusterConnectionMain = given.one()
+                    .clusterConnection()
+                    .returnFirst();
+
+            var database = given.one()
+                    .database()
+                    .withClusterConnectionName(clusterConnectionMain.getMetadata().getName())
+                    .withReclaimPolicy(DELETE)
+                    .returnFirst();
+
+            var clusterConnectionDb = given.one()
+                    .clusterConnection()
+                    .withDatabase(database.getSpec().getName())
+                    .returnFirst();
+
+            var schema = given.one()
+                    .schema()
+                    .withClusterConnectionName(clusterConnectionDb.getMetadata().getName())
+                    .withDatabase(database.getSpec().getName())
+                    .withReclaimPolicy(DELETE)
+                    .returnFirst();
+
+            var role = given.one()
+                    .role()
+                    .withClusterConnectionName(clusterConnectionMain.getMetadata().getName())
+                    .returnFirst();
+
+            var databaseName = database.getSpec().getName();
+            var schemaName = schema.getSpec().getName();
+            var schemaQuoted = quotedName(schemaName);
+
+            execute(clusterConnectionDb, databaseName, "create function {0}.calc(integer) returns integer language sql as 'select 1'", schemaQuoted);
+            execute(clusterConnectionDb, databaseName, "create function {0}.calc(text) returns integer language sql as 'select 1'", schemaQuoted);
+            execute(clusterConnectionDb, databaseName, "create procedure {0}.do_nothing() language sql as 'select 1'", schemaQuoted);
+            execute(clusterConnectionDb, databaseName, "create aggregate {0}.total(integer) (sfunc = int4pl, stype = integer)", schemaQuoted);
+
+            var routineKeys = List.of(
+                    routineKey(schemaName, "calc(integer)"),
+                    routineKey(schemaName, "calc(text)"),
+                    routineKey(schemaName, "do_nothing()"),
+                    routineKey(schemaName, "total(integer)")
+            );
+
+            // when
+            var grant = given.one()
+                    .grant()
+                    .withClusterConnectionName(clusterConnectionDb.getMetadata().getName())
+                    .withDatabase(databaseName)
+                    .withSchema(schemaName)
+                    .withRole(role.getSpec().getName())
+                    .withObjectType(ROUTINE)
+                    .withObjects(List.of())
+                    .withPrivileges(EXECUTE)
+                    .returnFirst();
+
+            // then
+            var expectedStatus = new CRStatus()
+                    .setName("")
+                    .updatePhase(CRPhase.READY)
+                    .setObservedGeneration(1L);
+
+            assertThatGrantHasStatus(
+                    grant,
+                    expectedStatus,
+                    now
+            );
+
+            for (var routineKey : routineKeys) {
+                assertThatPrivileges(clusterConnectionDb, grant, routineKey, Set.of(EXECUTE));
+            }
+
+            // when: grant CR instance delete
+            kubernetesClient.resources(Grant.class)
+                    .resource(grant)
+                    .withTimeout(5, TimeUnit.SECONDS)
+                    .delete();
+
+            // then
+            for (var routineKey : routineKeys) {
+                assertThatNoPrivileges(clusterConnectionDb, grant, routineKey);
+            }
+
+            // cleanup
+            execute(clusterConnectionDb, databaseName, "drop function {0}.calc(integer)", schemaQuoted);
+            execute(clusterConnectionDb, databaseName, "drop function {0}.calc(text)", schemaQuoted);
+            execute(clusterConnectionDb, databaseName, "drop procedure {0}.do_nothing()", schemaQuoted);
+            execute(clusterConnectionDb, databaseName, "drop aggregate {0}.total(integer)", schemaQuoted);
+        }
+
+        @Test
+        @DisplayName("Should change only the routines of a mixed-case schema, not of the lower-case schema with the same name")
+        void grantOnAllRoutinesOfMixedCaseSchema() {
+            // given
+            var clusterConnectionMain = given.one()
+                    .clusterConnection()
+                    .returnFirst();
+
+            var database = given.one()
+                    .database()
+                    .withClusterConnectionName(clusterConnectionMain.getMetadata().getName())
+                    .withReclaimPolicy(DELETE)
+                    .returnFirst();
+
+            var clusterConnectionDb = given.one()
+                    .clusterConnection()
+                    .withDatabase(database.getSpec().getName())
+                    .returnFirst();
+
+            var role = given.one()
+                    .role()
+                    .withClusterConnectionName(clusterConnectionMain.getMetadata().getName())
+                    .returnFirst();
+
+            var databaseName = database.getSpec().getName();
+            var mixedCaseSchema = quotedName("Reporting");
+            var lowerCaseSchema = quotedName("reporting");
+
+            execute(clusterConnectionDb, databaseName, "create schema {0}", mixedCaseSchema);
+            execute(clusterConnectionDb, databaseName, "create schema {0}", lowerCaseSchema);
+            execute(clusterConnectionDb, databaseName, "create function {0}.calc() returns integer language sql as 'select 1'", mixedCaseSchema);
+            execute(clusterConnectionDb, databaseName, "create function {0}.calc() returns integer language sql as 'select 1'", lowerCaseSchema);
+            // Without the built-in EXECUTE of PUBLIC, has_function_privilege shows only the grants of the operator
+            execute(clusterConnectionDb, databaseName, "revoke execute on function {0}.calc() from public", mixedCaseSchema);
+            execute(clusterConnectionDb, databaseName, "revoke execute on function {0}.calc() from public", lowerCaseSchema);
+
+            // when
+            var grant = given.one()
+                    .grant()
+                    .withClusterConnectionName(clusterConnectionDb.getMetadata().getName())
+                    .withDatabase(databaseName)
+                    .withSchema("Reporting")
+                    .withRole(role.getSpec().getName())
+                    .withObjectType(ROUTINE)
+                    .withObjects(List.of())
+                    .withPrivileges(EXECUTE)
+                    .returnFirst();
+
+            // then
+            assertThat(grant.getStatus().getPhase()).isEqualTo(CRPhase.READY);
+
+            assertThatPrivileges(clusterConnectionDb, grant, "\"Reporting\".calc()", Set.of(EXECUTE));
+            assertThat(roleHasPrivilege(clusterConnectionDb, databaseName, "has_function_privilege({0}, {1}::regprocedure, 'EXECUTE')", role.getSpec().getName(), "\"Reporting\".calc()")).isTrue();
+            assertThat(roleHasPrivilege(clusterConnectionDb, databaseName, "has_function_privilege({0}, {1}::regprocedure, 'EXECUTE')", role.getSpec().getName(), "reporting.calc()")).isFalse();
+
+            // cleanup
+            kubernetesClient.resources(Grant.class)
+                    .resource(grant)
+                    .withTimeout(5, TimeUnit.SECONDS)
+                    .delete();
+            execute(clusterConnectionDb, databaseName, "drop schema {0} cascade", mixedCaseSchema);
+            execute(clusterConnectionDb, databaseName, "drop schema {0} cascade", lowerCaseSchema);
+        }
+
+        @Test
+        @DisplayName("Should reconcile to ERROR and list the overloads when a listed routine name is overloaded")
+        void errorWhenRoutineNameIsOverloaded() {
+            // given
+            var clusterConnectionMain = given.one()
+                    .clusterConnection()
+                    .returnFirst();
+
+            var database = given.one()
+                    .database()
+                    .withClusterConnectionName(clusterConnectionMain.getMetadata().getName())
+                    .withReclaimPolicy(DELETE)
+                    .returnFirst();
+
+            var clusterConnectionDb = given.one()
+                    .clusterConnection()
+                    .withDatabase(database.getSpec().getName())
+                    .returnFirst();
+
+            var schema = given.one()
+                    .schema()
+                    .withClusterConnectionName(clusterConnectionDb.getMetadata().getName())
+                    .withDatabase(database.getSpec().getName())
+                    .withReclaimPolicy(DELETE)
+                    .returnFirst();
+
+            var role = given.one()
+                    .role()
+                    .withClusterConnectionName(clusterConnectionMain.getMetadata().getName())
+                    .returnFirst();
+
+            var databaseName = database.getSpec().getName();
+            var schemaName = schema.getSpec().getName();
+            var schemaQuoted = quotedName(schemaName);
+
+            execute(clusterConnectionDb, databaseName, "create function {0}.calc(integer) returns integer language sql as 'select 1'", schemaQuoted);
+            execute(clusterConnectionDb, databaseName, "create function {0}.calc(text) returns integer language sql as 'select 1'", schemaQuoted);
+
+            // when
+            var grant = given.one()
+                    .grant()
+                    .withClusterConnectionName(clusterConnectionDb.getMetadata().getName())
+                    .withDatabase(databaseName)
+                    .withSchema(schemaName)
+                    .withRole(role.getSpec().getName())
+                    .withObjectType(ROUTINE)
+                    .withObjects("calc")
+                    .withPrivileges(EXECUTE)
+                    .returnFirst();
+
+            // then
+            assertThat(grant)
+                    .isNotNull()
+                    .extracting(Grant::getStatus)
+                    .satisfies(status -> {
+                        assertThat(status.getPhase()).isEqualTo(CRPhase.ERROR);
+                        assertThat(status.getMessage())
+                                .startsWith("Did not grant or revoke any privileges as the listed routine names are overloaded")
+                                .contains("calc matches ")
+                                .contains(routineKey(schemaName, "calc(integer)"))
+                                .contains(routineKey(schemaName, "calc(text)"));
+                    });
+
+            assertThatNoPrivileges(clusterConnectionDb, grant, routineKey(schemaName, "calc(integer)"));
+            assertThatNoPrivileges(clusterConnectionDb, grant, routineKey(schemaName, "calc(text)"));
+
+            // cleanup
+            execute(clusterConnectionDb, databaseName, "drop function {0}.calc(integer)", schemaQuoted);
+            execute(clusterConnectionDb, databaseName, "drop function {0}.calc(text)", schemaQuoted);
+        }
+
+        @Test
+        @DisplayName("Should reconcile to ERROR and list the missing routines when a listed routine does not exist")
+        void errorWhenRoutineDoesNotExist() {
+            // given
+            var clusterConnectionMain = given.one()
+                    .clusterConnection()
+                    .returnFirst();
+
+            var database = given.one()
+                    .database()
+                    .withClusterConnectionName(clusterConnectionMain.getMetadata().getName())
+                    .withReclaimPolicy(DELETE)
+                    .returnFirst();
+
+            var clusterConnectionDb = given.one()
+                    .clusterConnection()
+                    .withDatabase(database.getSpec().getName())
+                    .returnFirst();
+
+            var schema = given.one()
+                    .schema()
+                    .withClusterConnectionName(clusterConnectionDb.getMetadata().getName())
+                    .withDatabase(database.getSpec().getName())
+                    .withReclaimPolicy(DELETE)
+                    .returnFirst();
+
+            var role = given.one()
+                    .role()
+                    .withClusterConnectionName(clusterConnectionMain.getMetadata().getName())
+                    .returnFirst();
+
+            var databaseName = database.getSpec().getName();
+            var schemaName = schema.getSpec().getName();
+            var schemaQuoted = quotedName(schemaName);
+
+            execute(clusterConnectionDb, databaseName, "create function {0}.calc(integer) returns integer language sql as 'select 1'", schemaQuoted);
+
+            // when
+            var grant = given.one()
+                    .grant()
+                    .withClusterConnectionName(clusterConnectionDb.getMetadata().getName())
+                    .withDatabase(databaseName)
+                    .withSchema(schemaName)
+                    .withRole(role.getSpec().getName())
+                    .withObjectType(ROUTINE)
+                    .withObjects("calc(integer)", "calc(text)")
+                    .withPrivileges(EXECUTE)
+                    .returnFirst();
+
+            // then
+            assertThat(grant)
+                    .isNotNull()
+                    .extracting(Grant::getStatus)
+                    .satisfies(status -> {
+                        assertThat(status.getPhase()).isEqualTo(CRPhase.ERROR);
+                        assertThat(status.getMessage())
+                                .startsWith("Did not grant or revoke any privileges as the listed ROUTINE objects do not exist")
+                                .endsWith("%n  • calc(text)".formatted());
+                    });
+
+            assertThatNoPrivileges(clusterConnectionDb, grant, routineKey(schemaName, "calc(integer)"));
+
+            // cleanup
+            execute(clusterConnectionDb, databaseName, "drop function {0}.calc(integer)", schemaQuoted);
+        }
+
+        @ParameterizedTest
+        @ValueSource(booleans = {true, false})
+        @DisplayName("Should reconcile to ERROR when a missing routine has the text of the key of a listed routine, in either order")
+        void errorWhenMissingRoutineHasTextOfRoutineKey(boolean missingRoutineFirst) {
+            // given
+            var clusterConnectionMain = given.one()
+                    .clusterConnection()
+                    .returnFirst();
+
+            var database = given.one()
+                    .database()
+                    .withClusterConnectionName(clusterConnectionMain.getMetadata().getName())
+                    .withReclaimPolicy(DELETE)
+                    .returnFirst();
+
+            var clusterConnectionDb = given.one()
+                    .clusterConnection()
+                    .withDatabase(database.getSpec().getName())
+                    .returnFirst();
+
+            var schema = given.one()
+                    .schema()
+                    .withClusterConnectionName(clusterConnectionDb.getMetadata().getName())
+                    .withDatabase(database.getSpec().getName())
+                    .withReclaimPolicy(DELETE)
+                    .returnFirst();
+
+            var role = given.one()
+                    .role()
+                    .withClusterConnectionName(clusterConnectionMain.getMetadata().getName())
+                    .returnFirst();
+
+            var databaseName = database.getSpec().getName();
+            var schemaName = schema.getSpec().getName();
+            var schemaQuoted = quotedName(schemaName);
+
+            execute(clusterConnectionDb, databaseName, "create function {0}.calc(integer) returns integer language sql as 'select 1'", schemaQuoted);
+
+            // The entry has the text of the key of `calc(integer)`, but it names no routine of the schema
+            var missingRoutine = routineKey(schemaName, "calc(integer)");
+            var objects = missingRoutineFirst
+                    ? List.of(missingRoutine, "calc(integer)")
+                    : List.of("calc(integer)", missingRoutine);
+
+            // when
+            var grant = given.one()
+                    .grant()
+                    .withClusterConnectionName(clusterConnectionDb.getMetadata().getName())
+                    .withDatabase(databaseName)
+                    .withSchema(schemaName)
+                    .withRole(role.getSpec().getName())
+                    .withObjectType(ROUTINE)
+                    .withObjects(objects)
+                    .withPrivileges(EXECUTE)
+                    .returnFirst();
+
+            // then
+            assertThat(grant)
+                    .isNotNull()
+                    .extracting(Grant::getStatus)
+                    .satisfies(status -> {
+                        assertThat(status.getPhase()).isEqualTo(CRPhase.ERROR);
+                        assertThat(status.getMessage())
+                                .startsWith("Did not grant or revoke any privileges as the listed ROUTINE objects do not exist")
+                                .endsWith("%n  • %s".formatted(missingRoutine));
+                    });
+
+            assertThatNoPrivileges(clusterConnectionDb, grant, routineKey(schemaName, "calc(integer)"));
+
+            // cleanup
+            execute(clusterConnectionDb, databaseName, "drop function {0}.calc(integer)", schemaQuoted);
+        }
+
+        @Test
+        @DisplayName("Should grant and revoke privileges on a procedure that has an overload with an OUT argument")
+        void grantOnProcedureWithOutArgumentOverload() {
+            // given
+            var clusterConnectionMain = given.one()
+                    .clusterConnection()
+                    .returnFirst();
+
+            var database = given.one()
+                    .database()
+                    .withClusterConnectionName(clusterConnectionMain.getMetadata().getName())
+                    .withReclaimPolicy(DELETE)
+                    .returnFirst();
+
+            var clusterConnectionDb = given.one()
+                    .clusterConnection()
+                    .withDatabase(database.getSpec().getName())
+                    .returnFirst();
+
+            var schema = given.one()
+                    .schema()
+                    .withClusterConnectionName(clusterConnectionDb.getMetadata().getName())
+                    .withDatabase(database.getSpec().getName())
+                    .withReclaimPolicy(DELETE)
+                    .returnFirst();
+
+            var role = given.one()
+                    .role()
+                    .withClusterConnectionName(clusterConnectionMain.getMetadata().getName())
+                    .returnFirst();
+
+            var databaseName = database.getSpec().getName();
+            var schemaName = schema.getSpec().getName();
+            var schemaQuoted = quotedName(schemaName);
+
+            // Without the argument modes, `p(integer)` in a grant or revoke statement matches both procedures
+            execute(clusterConnectionDb, databaseName, "create procedure {0}.p(in x integer) language sql as 'select 1'", schemaQuoted);
+            execute(clusterConnectionDb, databaseName, "create procedure {0}.p(out x integer) language sql as 'select 1'", schemaQuoted);
+
+            var inKey = routineKey(schemaName, "p(integer)");
+            var outKey = routineKey(schemaName, "p()");
+
+            // when
+            var grant = given.one()
+                    .grant()
+                    .withClusterConnectionName(clusterConnectionDb.getMetadata().getName())
+                    .withDatabase(databaseName)
+                    .withSchema(schemaName)
+                    .withRole(role.getSpec().getName())
+                    .withObjectType(ROUTINE)
+                    .withObjects("p(integer)")
+                    .withPrivileges(EXECUTE)
+                    .returnFirst();
+
+            // then
+            assertThat(grant.getStatus().getPhase()).isEqualTo(CRPhase.READY);
+            assertThatPrivileges(clusterConnectionDb, grant, inKey, Set.of(EXECUTE));
+            assertThatNoPrivileges(clusterConnectionDb, grant, outKey);
+
+            // given: objects change, the procedure that is no longer listed loses the privilege
+            var initialGeneration = grant.getStatus().getObservedGeneration();
+
+            grant.getSpec().setObjects(List.of("p()"));
+
+            // when
+            applyGrant(
+                    grant,
+                    g -> g.getStatus().getObservedGeneration() >= initialGeneration + 1
+            );
+
+            // then
+            assertThatNoPrivileges(clusterConnectionDb, grant, inKey);
+            assertThatPrivileges(clusterConnectionDb, grant, outKey, Set.of(EXECUTE));
+
+            // given: the listed procedure changes back
+            grant.getSpec().setObjects(List.of("p(integer)"));
+
+            applyGrant(
+                    grant,
+                    g -> g.getStatus().getObservedGeneration() >= initialGeneration + 2
+            );
+
+            assertThatPrivileges(clusterConnectionDb, grant, inKey, Set.of(EXECUTE));
+
+            // when: grant CR instance delete
+            kubernetesClient.resources(Grant.class)
+                    .resource(grant)
+                    .withTimeout(5, TimeUnit.SECONDS)
+                    .delete();
+
+            // then
+            assertThatNoPrivileges(clusterConnectionDb, grant, inKey);
+
+            // cleanup
+            execute(clusterConnectionDb, databaseName, "drop procedure {0}.p(in integer)", schemaQuoted);
+            execute(clusterConnectionDb, databaseName, "drop procedure {0}.p(out integer)", schemaQuoted);
+        }
+    }
+
+    @Nested
+    class TypeTests {
+        @Test
+        @DisplayName("Should grant and revoke privileges on type")
+        void grantOnType() {
+            // given
+            var now = OffsetDateTime.now(ZoneOffset.UTC);
+
+            var clusterConnectionMain = given.one()
+                    .clusterConnection()
+                    .returnFirst();
+
+            var database = given.one()
+                    .database()
+                    .withClusterConnectionName(clusterConnectionMain.getMetadata().getName())
+                    .withReclaimPolicy(DELETE)
+                    .returnFirst();
+
+            var clusterConnectionDb = given.one()
+                    .clusterConnection()
+                    .withDatabase(database.getSpec().getName())
+                    .returnFirst();
+
+            var schema = given.one()
+                    .schema()
+                    .withClusterConnectionName(clusterConnectionDb.getMetadata().getName())
+                    .withDatabase(database.getSpec().getName())
+                    .withReclaimPolicy(DELETE)
+                    .returnFirst();
+
+            var role = given.one()
+                    .role()
+                    .withClusterConnectionName(clusterConnectionMain.getMetadata().getName())
+                    .returnFirst();
+
+            var databaseName = database.getSpec().getName();
+            var schemaName = schema.getSpec().getName();
+            var schemaQuoted = quotedName(schemaName);
+
+            execute(clusterConnectionDb, databaseName, "create type {0}.mood as enum ('happy', 'sad')", schemaQuoted);
+            execute(clusterConnectionDb, databaseName, "create domain {0}.positive as integer check (value > 0)", schemaQuoted);
+
+            // when
+            var grant = given.one()
+                    .grant()
+                    .withClusterConnectionName(clusterConnectionDb.getMetadata().getName())
+                    .withDatabase(databaseName)
+                    .withSchema(schemaName)
+                    .withRole(role.getSpec().getName())
+                    .withObjectType(TYPE)
+                    .withObjects("mood")
+                    .withPrivileges(USAGE)
+                    .returnFirst();
+
+            // then
+            var expectedStatus = new CRStatus()
+                    .setName("")
+                    .updatePhase(CRPhase.READY)
+                    .setObservedGeneration(1L);
+
+            assertThatGrantHasStatus(
+                    grant,
+                    expectedStatus,
+                    now
+            );
+
+            assertThatPrivileges(clusterConnectionDb, grant, "mood", Set.of(USAGE));
+            assertThatNoPrivileges(clusterConnectionDb, grant, "positive");
+
+            // given: objects change, the type that is no longer listed loses the privilege
+            var spec = grant.getSpec();
+            var initialGeneration = grant.getStatus().getObservedGeneration();
+
+            spec.setObjects(List.of("positive"));
+
+            // when
+            applyGrant(
+                    grant,
+                    g -> g.getStatus().getObservedGeneration() >= initialGeneration + 1
+            );
+
+            // then
+            assertThatNoPrivileges(clusterConnectionDb, grant, "mood");
+            assertThatPrivileges(clusterConnectionDb, grant, "positive", Set.of(USAGE));
+
+            // when: grant CR instance delete
+            kubernetesClient.resources(Grant.class)
+                    .resource(grant)
+                    .withTimeout(5, TimeUnit.SECONDS)
+                    .delete();
+
+            // then
+            assertThatNoPrivileges(clusterConnectionDb, grant, "positive");
+
+            // cleanup
+            execute(clusterConnectionDb, databaseName, "drop type {0}.mood", schemaQuoted);
+            execute(clusterConnectionDb, databaseName, "drop domain {0}.positive", schemaQuoted);
+        }
+
+        @Test
+        @DisplayName("Should grant privileges on all managed types, and skip array, multirange and table row types")
+        void grantOnAllTypes() {
+            // given
+            var now = OffsetDateTime.now(ZoneOffset.UTC);
+
+            var clusterConnectionMain = given.one()
+                    .clusterConnection()
+                    .returnFirst();
+
+            var database = given.one()
+                    .database()
+                    .withClusterConnectionName(clusterConnectionMain.getMetadata().getName())
+                    .withReclaimPolicy(DELETE)
+                    .returnFirst();
+
+            var clusterConnectionDb = given.one()
+                    .clusterConnection()
+                    .withDatabase(database.getSpec().getName())
+                    .returnFirst();
+
+            var schema = given.one()
+                    .schema()
+                    .withClusterConnectionName(clusterConnectionDb.getMetadata().getName())
+                    .withDatabase(database.getSpec().getName())
+                    .withReclaimPolicy(DELETE)
+                    .returnFirst();
+
+            var role = given.one()
+                    .role()
+                    .withClusterConnectionName(clusterConnectionMain.getMetadata().getName())
+                    .returnFirst();
+
+            var databaseName = database.getSpec().getName();
+            var schemaName = schema.getSpec().getName();
+            var schemaQuoted = quotedName(schemaName);
+
+            execute(clusterConnectionDb, databaseName, "create type {0}.mood as enum ('happy', 'sad')", schemaQuoted);
+            execute(clusterConnectionDb, databaseName, "create domain {0}.positive as integer check (value > 0)", schemaQuoted);
+            execute(clusterConnectionDb, databaseName, "create type {0}.point_2d as (x integer, y integer)", schemaQuoted);
+            execute(clusterConnectionDb, databaseName, "create type {0}.int_range as range (subtype = integer)", schemaQuoted);
+            // A user-defined base type needs its own input and output functions, here the ones of integer
+            execute(clusterConnectionDb, databaseName, "create type {0}.my_base", schemaQuoted);
+            execute(clusterConnectionDb, databaseName, "create function {0}.my_base_in(cstring) returns {0}.my_base language internal immutable strict as 'int4in'", schemaQuoted);
+            execute(clusterConnectionDb, databaseName, "create function {0}.my_base_out({0}.my_base) returns cstring language internal immutable strict as 'int4out'", schemaQuoted);
+            execute(clusterConnectionDb, databaseName, "create type {0}.my_base (input = {0}.my_base_in, output = {0}.my_base_out, like = integer)", schemaQuoted);
+            createTable(clusterConnectionDb, databaseName, schemaName, "test_table");
+
+            var supportedTypes = List.of("mood", "positive", "point_2d", "int_range", "my_base");
+
+            // when
+            var grant = given.one()
+                    .grant()
+                    .withClusterConnectionName(clusterConnectionDb.getMetadata().getName())
+                    .withDatabase(databaseName)
+                    .withSchema(schemaName)
+                    .withRole(role.getSpec().getName())
+                    .withObjectType(TYPE)
+                    .withObjects(List.of())
+                    .withPrivileges(USAGE)
+                    .returnFirst();
+
+            // then
+            var expectedStatus = new CRStatus()
+                    .setName("")
+                    .updatePhase(CRPhase.READY)
+                    .setObservedGeneration(1L);
+
+            assertThatGrantHasStatus(
+                    grant,
+                    expectedStatus,
+                    now
+            );
+
+            for (var type : supportedTypes) {
+                assertThatPrivileges(clusterConnectionDb, grant, type, Set.of(USAGE));
+            }
+
+            // PostgreSQL does not allow privileges on array and multirange types, and the operator does not manage the
+            // row types of tables
+            for (var type : List.of("test_table", "_mood", "int_multirange")) {
+                assertThat(roleHasTypeAclEntry(clusterConnectionDb, databaseName, role.getSpec().getName(), schemaName, type)).isFalse();
+            }
+
+            // when: grant CR instance delete
+            kubernetesClient.resources(Grant.class)
+                    .resource(grant)
+                    .withTimeout(5, TimeUnit.SECONDS)
+                    .delete();
+
+            // then
+            for (var type : supportedTypes) {
+                assertThatNoPrivileges(clusterConnectionDb, grant, type);
+            }
+
+            // cleanup
+            execute(clusterConnectionDb, databaseName, "drop type {0}.mood", schemaQuoted);
+            execute(clusterConnectionDb, databaseName, "drop domain {0}.positive", schemaQuoted);
+            execute(clusterConnectionDb, databaseName, "drop type {0}.point_2d", schemaQuoted);
+            execute(clusterConnectionDb, databaseName, "drop type {0}.int_range", schemaQuoted);
+            execute(clusterConnectionDb, databaseName, "drop type {0}.my_base cascade", schemaQuoted);
+            deleteTable(clusterConnectionDb, databaseName, schemaName, "test_table");
+        }
+
+        @Test
+        @DisplayName("Should skip the built-in types of PostgreSQL, and report a listed one as missing")
+        void skipBuiltInTypes() {
+            // given
+            var clusterConnectionMain = given.one()
+                    .clusterConnection()
+                    .returnFirst();
+
+            var database = given.one()
+                    .database()
+                    .withClusterConnectionName(clusterConnectionMain.getMetadata().getName())
+                    .withReclaimPolicy(DELETE)
+                    .returnFirst();
+
+            var clusterConnectionDb = given.one()
+                    .clusterConnection()
+                    .withDatabase(database.getSpec().getName())
+                    .returnFirst();
+
+            var role = given.one()
+                    .role()
+                    .withClusterConnectionName(clusterConnectionMain.getMetadata().getName())
+                    .returnFirst();
+
+            var databaseName = database.getSpec().getName();
+            var roleName = role.getSpec().getName();
+
+            // when
+            var grant = given.one()
+                    .grant()
+                    .withClusterConnectionName(clusterConnectionDb.getMetadata().getName())
+                    .withDatabase(databaseName)
+                    .withSchema("pg_catalog")
+                    .withRole(roleName)
+                    .withObjectType(TYPE)
+                    .withObjects(List.of())
+                    .withPrivileges(USAGE)
+                    .returnFirst();
+
+            // then
+            assertThat(grant.getStatus().getPhase()).isEqualTo(CRPhase.READY);
+            assertThat(roleHasTypeAclEntry(clusterConnectionDb, databaseName, roleName, "pg_catalog", "int4range")).isFalse();
+
+            // given: the built-in range type is listed
+            var initialGeneration = grant.getStatus().getObservedGeneration();
+
+            grant.getSpec().setObjects(List.of("int4range"));
+
+            // when
+            var updatedGrant = applyGrant(
+                    grant,
+                    g -> g.getStatus().getObservedGeneration() >= initialGeneration + 1
+            );
+
+            // then
+            assertThat(updatedGrant.getStatus().getPhase()).isEqualTo(CRPhase.ERROR);
+            assertThat(updatedGrant.getStatus().getMessage())
+                    .startsWith("Did not grant or revoke any privileges as the listed TYPE objects do not exist")
+                    .endsWith("%n  • \"pg_catalog\".\"int4range\"".formatted());
+            assertThat(roleHasTypeAclEntry(clusterConnectionDb, databaseName, roleName, "pg_catalog", "int4range")).isFalse();
+
+            // cleanup
+            kubernetesClient.resources(Grant.class)
+                    .resource(updatedGrant)
+                    .withTimeout(5, TimeUnit.SECONDS)
+                    .delete();
+        }
+    }
+
+    @Nested
+    class OwnerTests {
+        @ParameterizedTest
+        @EnumSource(value = GrantObjectType.class, names = {"TABLE", "SEQUENCE", "ROUTINE", "TYPE"})
+        @DisplayName("Should keep the privileges of the role on an unlisted object that it owns")
+        void keepPrivilegesOfOwnerOnUnlistedObject(GrantObjectType objectType) {
+            // given
+            var clusterConnectionMain = given.one()
+                    .clusterConnection()
+                    .returnFirst();
+
+            var database = given.one()
+                    .database()
+                    .withClusterConnectionName(clusterConnectionMain.getMetadata().getName())
+                    .withReclaimPolicy(DELETE)
+                    .returnFirst();
+
+            var clusterConnectionDb = given.one()
+                    .clusterConnection()
+                    .withDatabase(database.getSpec().getName())
+                    .returnFirst();
+
+            var schema = given.one()
+                    .schema()
+                    .withClusterConnectionName(clusterConnectionDb.getMetadata().getName())
+                    .withDatabase(database.getSpec().getName())
+                    .withReclaimPolicy(DELETE)
+                    .returnFirst();
+
+            var role = given.one()
+                    .role()
+                    .withClusterConnectionName(clusterConnectionMain.getMetadata().getName())
+                    .returnFirst();
+
+            var databaseName = database.getSpec().getName();
+            var schemaName = schema.getSpec().getName();
+            var schemaQuoted = quotedName(schemaName);
+            var roleName = role.getSpec().getName();
+
+            var ownedObject = OwnedObject.of(objectType);
+            var ownedObjectName = objectType == ROUTINE
+                    ? routineKey(schemaName, "owned()")
+                    : dsl().render(quotedName(schemaName, "owned"));
+
+            execute(clusterConnectionDb, databaseName, ownedObject.createStatement(), schemaQuoted, quotedName("listed"));
+            execute(clusterConnectionDb, databaseName, ownedObject.createStatement(), schemaQuoted, quotedName("owned"));
+            execute(clusterConnectionDb, databaseName, "alter %s owner to {1}".formatted(ownedObject.reference()), schemaQuoted, quotedName(roleName));
+
+            try {
+                // The revoke gives the object an explicit ACL, which holds the entry of its owner
+                execute(clusterConnectionDb, databaseName, "revoke all on %s from public".formatted(ownedObject.reference()), schemaQuoted);
+
+                // when
+                var grant = given.one()
+                        .grant()
+                        .withClusterConnectionName(clusterConnectionDb.getMetadata().getName())
+                        .withDatabase(databaseName)
+                        .withSchema(schemaName)
+                        .withRole(roleName)
+                        .withObjectType(objectType)
+                        .withObjects("listed")
+                        .withPrivileges(ownedObject.privilege())
+                        .returnFirst();
+
+                // then
+                assertThat(grant.getStatus().getPhase()).isEqualTo(CRPhase.READY);
+                assertThat(roleHasPrivilege(clusterConnectionDb, databaseName, ownedObject.privilegeCheck(), roleName, ownedObjectName)).isTrue();
+
+                // when
+                kubernetesClient.resources(Grant.class)
+                        .resource(grant)
+                        .withTimeout(5, TimeUnit.SECONDS)
+                        .delete();
+
+                // then
+                assertThat(roleHasPrivilege(clusterConnectionDb, databaseName, ownedObject.privilegeCheck(), roleName, ownedObjectName)).isTrue();
+            } finally {
+                // cleanup
+                execute(clusterConnectionDb, databaseName, "drop %s".formatted(ownedObject.reference()), schemaQuoted);
+                execute(clusterConnectionDb, databaseName, "drop %s".formatted(ownedObject.reference().replace("owned", "listed")), schemaQuoted);
+            }
+        }
+
+        @Test
+        @DisplayName("Should keep the privileges of the role on the schema that it owns when the Grant is deleted")
+        void keepPrivilegesOfOwnerOnSchema() {
+            // given
+            var clusterConnectionMain = given.one()
+                    .clusterConnection()
+                    .returnFirst();
+
+            var database = given.one()
+                    .database()
+                    .withClusterConnectionName(clusterConnectionMain.getMetadata().getName())
+                    .withReclaimPolicy(DELETE)
+                    .returnFirst();
+
+            var clusterConnectionDb = given.one()
+                    .clusterConnection()
+                    .withDatabase(database.getSpec().getName())
+                    .returnFirst();
+
+            var role = given.one()
+                    .role()
+                    .withClusterConnectionName(clusterConnectionMain.getMetadata().getName())
+                    .returnFirst();
+
+            var databaseName = database.getSpec().getName();
+            var roleName = role.getSpec().getName();
+
+            execute(clusterConnectionDb, databaseName, "create schema {0}", quotedName("owned"));
+            execute(clusterConnectionDb, databaseName, "alter schema {0} owner to {1}", quotedName("owned"), quotedName(roleName));
+
+            try {
+                // The revoke gives the schema an explicit ACL, which holds the entry of its owner
+                execute(clusterConnectionDb, databaseName, "revoke all on schema {0} from public", quotedName("owned"));
+
+                // when
+                var grant = given.one()
+                        .grant()
+                        .withClusterConnectionName(clusterConnectionDb.getMetadata().getName())
+                        .withDatabase(databaseName)
+                        .withSchema("owned")
+                        .withRole(roleName)
+                        .withObjectType(SCHEMA)
+                        .withPrivileges(USAGE)
+                        .returnFirst();
+
+                // then
+                assertThat(grant.getStatus().getPhase()).isEqualTo(CRPhase.READY);
+
+                // when
+                kubernetesClient.resources(Grant.class)
+                        .resource(grant)
+                        .withTimeout(5, TimeUnit.SECONDS)
+                        .delete();
+
+                // then
+                assertThat(roleHasPrivilege(clusterConnectionDb, databaseName, "has_schema_privilege({0}, {1}, 'USAGE')", roleName, "owned")).isTrue();
+                assertThat(roleHasPrivilege(clusterConnectionDb, databaseName, "has_schema_privilege({0}, {1}, 'CREATE')", roleName, "owned")).isTrue();
+            } finally {
+                // cleanup
+                execute(clusterConnectionDb, databaseName, "drop schema {0}", quotedName("owned"));
+            }
+        }
+
+        @Test
+        @DisplayName("Should keep the privileges of the role on the database that it owns when the Grant is deleted")
+        void keepPrivilegesOfOwnerOnDatabase() {
+            // given
+            var clusterConnectionMain = given.one()
+                    .clusterConnection()
+                    .returnFirst();
+
+            var database = given.one()
+                    .database()
+                    .withClusterConnectionName(clusterConnectionMain.getMetadata().getName())
+                    .withReclaimPolicy(DELETE)
+                    .returnFirst();
+
+            var role = given.one()
+                    .role()
+                    .withClusterConnectionName(clusterConnectionMain.getMetadata().getName())
+                    .returnFirst();
+
+            var databaseName = database.getSpec().getName();
+            var mainDatabaseName = clusterConnectionMain.getSpec().getDatabase();
+            var roleName = role.getSpec().getName();
+
+            execute(clusterConnectionMain, mainDatabaseName, "alter database {0} owner to {1}", quotedName(databaseName), quotedName(roleName));
+
+            try {
+                // The revoke gives the database an explicit ACL, which holds the entry of its owner
+                execute(clusterConnectionMain, mainDatabaseName, "revoke all on database {0} from public", quotedName(databaseName));
+
+                // when
+                var grant = given.one()
+                        .grant()
+                        .withClusterConnectionName(clusterConnectionMain.getMetadata().getName())
+                        .withDatabase(databaseName)
+                        .withRole(roleName)
+                        .withObjectType(DATABASE)
+                        .withPrivileges(CONNECT)
+                        .returnFirst();
+
+                // then
+                assertThat(grant.getStatus().getPhase()).isEqualTo(CRPhase.READY);
+
+                // when
+                kubernetesClient.resources(Grant.class)
+                        .resource(grant)
+                        .withTimeout(5, TimeUnit.SECONDS)
+                        .delete();
+
+                // then
+                assertThat(roleHasPrivilege(clusterConnectionMain, mainDatabaseName, "has_database_privilege({0}, {1}, 'CONNECT')", roleName, databaseName)).isTrue();
+                assertThat(roleHasPrivilege(clusterConnectionMain, mainDatabaseName, "has_database_privilege({0}, {1}, 'CREATE')", roleName, databaseName)).isTrue();
+            } finally {
+                // cleanup
+                execute(clusterConnectionMain, mainDatabaseName, "alter database {0} owner to current_user", quotedName(databaseName));
+            }
+        }
+    }
+
+    @Nested
     class ExactNameTests {
         @Test
         @DisplayName("Should grant and revoke on the role with the exact name, also for upper-case letters")
@@ -2022,6 +3077,85 @@ class GrantReconcilerTest {
     /// A [DSLContext] without a connection, to render names as SQL.
     private static DSLContext dsl() {
         return using(SQLDialect.POSTGRES);
+    }
+
+    /// The key of a routine in the map of [GrantService#determineCurrentObjectPrivileges].
+    /// The test schema names contain a hyphen, so PostgreSQL always quotes them.
+    private static String routineKey(
+            String schemaName,
+            String signature
+    ) {
+        return "\"%s\".%s".formatted(schemaName, signature);
+    }
+
+    /// Whether the ACL of the type has an entry for the role, read from `pg_type` independent of the type filter of
+    /// [GrantService].
+    private boolean roleHasTypeAclEntry(
+            ClusterConnection clusterConnection,
+            String databaseName,
+            String roleName,
+            String schemaName,
+            String typeName
+    ) {
+        try (var dsl = postgreSQLContextFactory.getDSLContext(clusterConnection, databaseName)) {
+            return Objects.equals(
+                    dsl.fetchValue(
+                            """
+                            select exists (
+                                select 1
+                                from pg_catalog.pg_type t
+                                cross join pg_catalog.aclexplode(t.typacl) a
+                                where t.oid = {0}::regtype
+                                  and a.grantee = pg_catalog.quote_ident({1})::regrole
+                            )
+                            """,
+                            val(dsl.render(quotedName(schemaName, typeName))),
+                            val(roleName)
+                    ),
+                    true
+            );
+        }
+    }
+
+    /// The SQL for an object named `{1}` in the schema `{0}`, for [OwnerTests#keepPrivilegesOfOwnerOnUnlistedObject].
+    /// Its reference names the object `owned`.
+    private record OwnedObject(
+            String createStatement,
+            String reference,
+            Privilege privilege,
+            String privilegeCheck
+    ) {
+        static OwnedObject of(GrantObjectType objectType) {
+            return switch (objectType) {
+                case TABLE -> new OwnedObject(
+                        "create table {0}.{1} (id integer)",
+                        "table {0}.owned",
+                        SELECT,
+                        "has_table_privilege({0}, {1}, 'SELECT')"
+                );
+                case SEQUENCE -> new OwnedObject(
+                        "create sequence {0}.{1}",
+                        "sequence {0}.owned",
+                        USAGE,
+                        "has_sequence_privilege({0}, {1}, 'USAGE')"
+                );
+                case ROUTINE -> new OwnedObject(
+                        "create function {0}.{1}() returns integer language sql as 'select 1'",
+                        "function {0}.owned()",
+                        EXECUTE,
+                        "has_function_privilege({0}, {1}::regprocedure, 'EXECUTE')"
+                );
+                case TYPE -> new OwnedObject(
+                        "create type {0}.{1} as enum ('a')",
+                        "type {0}.owned",
+                        USAGE,
+                        "has_type_privilege({0}, {1}, 'USAGE')"
+                );
+                case DATABASE, SCHEMA -> throw new IllegalArgumentException(
+                        "No owned object for the objectType [objectType=%s]".formatted(objectType)
+                );
+            };
+        }
     }
 
     private void createTableWithSerial(
