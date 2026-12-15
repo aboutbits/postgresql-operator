@@ -98,6 +98,7 @@ The operator, for example, handles:
 Deleting a Custom Resource triggers the cleanup of the corresponding PostgreSQL object:
 
 - For `Grant`, `DefaultPrivilege`, and `Role` resources, the operator revokes privileges or drops the role.
+  A delete never restores the built-in privileges of `PUBLIC`, see [Grant: PUBLIC](docs/grant.md#public).
 - For `Database` and `Schema` resources, the behavior depends on the `reclaimPolicy` (defaults to `Retain` to prevent accidental data loss).
 
 This ensures that your PostgreSQL cluster configuration always reflects your Kubernetes manifests, simplifying management and automation.

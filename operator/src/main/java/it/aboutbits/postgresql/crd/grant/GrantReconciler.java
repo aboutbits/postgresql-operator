@@ -525,7 +525,7 @@ public class GrantReconciler
         }
 
         // 2. Bulk grant ("ALL" mode only)
-        if (isAllMode) {
+        if (isAllMode && !expectedPrivileges.isEmpty()) {
             var executed = grantService.grantOnAll(
                     tx,
                     spec,
