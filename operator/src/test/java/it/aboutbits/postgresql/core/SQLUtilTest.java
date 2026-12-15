@@ -122,31 +122,6 @@ class SQLUtilTest {
     }
 
     @Nested
-    class NamedRoleOid {
-        @Test
-        @DisplayName("should look up the role by its exact name")
-        void shouldLookUpTheRoleByItsExactName() {
-            // given / when
-            var result = SQLUtil.namedRoleOid("App");
-
-            // then
-            assertThat(render(result)).isEqualTo("pg_catalog.quote_ident(?)::regrole");
-            assertThat(bindValues(result)).containsExactly("App");
-        }
-
-        @Test
-        @DisplayName("should look up public as a real role, not as PUBLIC")
-        void shouldLookUpPublicAsARealRole() {
-            // given / when
-            var result = SQLUtil.namedRoleOid("public");
-
-            // then
-            assertThat(render(result)).isEqualTo("pg_catalog.quote_ident(?)::regrole");
-            assertThat(bindValues(result)).containsExactly("public");
-        }
-    }
-
-    @Nested
     class RoleName {
         @Test
         @DisplayName("should quote the name of a named role")

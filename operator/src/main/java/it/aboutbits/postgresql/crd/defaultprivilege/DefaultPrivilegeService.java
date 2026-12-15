@@ -11,7 +11,6 @@ import java.util.Set;
 
 import static it.aboutbits.postgresql.core.SQLUtil.aclOfGrantee;
 import static it.aboutbits.postgresql.core.SQLUtil.isPublicRole;
-import static it.aboutbits.postgresql.core.SQLUtil.namedRoleOid;
 import static it.aboutbits.postgresql.core.SQLUtil.namespaceExists;
 import static it.aboutbits.postgresql.core.SQLUtil.namespaceOid;
 import static it.aboutbits.postgresql.core.SQLUtil.roleExists;
@@ -70,7 +69,8 @@ public class DefaultPrivilegeService {
         var schema = spec.getSchema();
 
         var objectType = spec.getObjectType();
-        var ownerOid = namedRoleOid(owner);
+        // The CRD refuses the owner `public`, which `roleOid` turns into 0, the OID of `PUBLIC`
+        var ownerOid = roleOid(owner);
 
         /*
          * select a.privilege_type

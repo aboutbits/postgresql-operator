@@ -27,19 +27,13 @@ public final class SQLUtil {
         return role.equals(PUBLIC_ROLE);
     }
 
-    /// The OID of a role, to compare with the grantee of an ACL entry or with the owner of an object.
-    /// `PUBLIC` has the OID `0` in an ACL, and it never owns an object.
+    /// The OID of a role, found by its exact name, to compare with the grantee of an ACL entry or with the owner of an
+    /// object. The role `public` gives `0`, the OID of `PUBLIC` in an ACL.
     public static Field<Long> roleOid(String role) {
         if (isPublicRole(role)) {
             return inline(0L);
         }
 
-        return namedRoleOid(role);
-    }
-
-    /// The OID of a real role, found by its exact name.
-    /// Unlike [#roleOid], `public` is not `PUBLIC` here, so the lookup of `public` fails, as no real role has that name.
-    public static Field<Long> namedRoleOid(String role) {
         return field(
                 // language=SQL
                 "pg_catalog.quote_ident({0})::regrole",

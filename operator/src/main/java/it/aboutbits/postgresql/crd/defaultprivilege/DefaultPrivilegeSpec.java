@@ -64,6 +64,10 @@ public class DefaultPrivilegeSpec {
             value = "self.trim().size() > 0",
             message = "The DefaultPrivilege owner must not be empty."
     )
+    @ValidationRule(
+            value = "self != 'public'",
+            message = "The DefaultPrivilege owner cannot be public, as PUBLIC cannot own default privileges."
+    )
     private String owner = "";
 
     /// The database schema to grant default privileges on for this role.

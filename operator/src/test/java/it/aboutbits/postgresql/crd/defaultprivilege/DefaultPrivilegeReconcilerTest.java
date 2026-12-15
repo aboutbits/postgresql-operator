@@ -126,6 +126,42 @@ class DefaultPrivilegeReconcilerTest {
                 ).withMessageContaining("The DefaultPrivilege owner must not be empty.");
             }
 
+            @Test
+            @DisplayName("Should fail when the owner is public, as PUBLIC cannot own default privileges (CEL rule)")
+            void failWhenOwnerIsPublic() {
+                // then
+                assertThatExceptionOfType(KubernetesClientException.class).isThrownBy(() ->
+                        // given / when
+                        given.one()
+                                .defaultPrivilege()
+                                .withOwner(PUBLIC_ROLE)
+                                .withObjectType(SCHEMA)
+                                .withPrivileges(USAGE)
+                                .apply()
+                ).withMessageContaining("The DefaultPrivilege owner cannot be public, as PUBLIC cannot own default privileges.");
+            }
+
+            @Test
+            @DisplayName("Should accept the owner PUBLIC, as only the lower-case name public means the pseudo-role")
+            void acceptWhenOwnerIsUpperCasePublic() {
+                // given / when
+                var defaultPrivilege = given.one()
+                        .defaultPrivilege()
+                        .withOwner("PUBLIC")
+                        .withObjectType(SCHEMA)
+                        .withPrivileges(USAGE)
+                        .returnFirst();
+
+                // then
+                assertThat(defaultPrivilege.getSpec().getOwner()).isEqualTo("PUBLIC");
+
+                // cleanup
+                kubernetesClient.resources(DefaultPrivilege.class)
+                        .resource(defaultPrivilege)
+                        .withTimeout(5, TimeUnit.SECONDS)
+                        .delete();
+            }
+
             @ParameterizedTest
             @BlankSource
             @DisplayName("Should fail when the schema is a blank or empty String (CEL rule)")
@@ -1278,46 +1314,6 @@ class DefaultPrivilegeReconcilerTest {
                 execute(clusterConnectionDb, databaseName, "alter default privileges for role {0} grant execute on routines to public", quotedName(owner));
             }
         }
-    }
-
-    @Test
-    @DisplayName("Should reconcile to ERROR when the owner is public, and finish the delete, as PUBLIC cannot own default privileges")
-    void errorWhenOwnerIsPublic() {
-        // given
-        var clusterConnectionMain = given.one()
-                .clusterConnection()
-                .returnFirst();
-
-        var database = given.one()
-                .database()
-                .withClusterConnectionName(clusterConnectionMain.getMetadata().getName())
-                .withReclaimPolicy(DELETE)
-                .returnFirst();
-
-        var clusterConnectionDb = given.one()
-                .clusterConnection()
-                .withDatabase(database.getSpec().getName())
-                .returnFirst();
-
-        // when
-        var defaultPrivilege = given.one()
-                .defaultPrivilege()
-                .withClusterConnectionName(clusterConnectionDb.getMetadata().getName())
-                .withDatabase(database.getSpec().getName())
-                .withOwner(PUBLIC_ROLE)
-                .withObjectType(TABLE)
-                .withPrivileges(List.of())
-                .returnFirst();
-
-        // then
-        assertThat(defaultPrivilege.getStatus().getPhase()).isEqualTo(CRPhase.ERROR);
-
-        // when: DefaultPrivilege CR instance delete
-        // then: the delete finishes, as PUBLIC cannot own default privileges
-        kubernetesClient.resources(DefaultPrivilege.class)
-                .resource(defaultPrivilege)
-                .withTimeout(5, TimeUnit.SECONDS)
-                .delete();
     }
 
     @Nested
