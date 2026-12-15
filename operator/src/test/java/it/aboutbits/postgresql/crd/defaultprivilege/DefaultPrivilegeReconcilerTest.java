@@ -14,6 +14,7 @@ import it.aboutbits.postgresql.core.Privilege;
 import it.aboutbits.postgresql.crd.clusterconnection.ClusterConnection;
 import lombok.RequiredArgsConstructor;
 import org.eclipse.microprofile.config.ConfigProvider;
+import org.jooq.QueryPart;
 import org.jspecify.annotations.NullMarked;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
@@ -25,6 +26,7 @@ import org.junit.jupiter.params.provider.MethodSource;
 import java.time.OffsetDateTime;
 import java.time.ZoneOffset;
 import java.util.List;
+import java.util.Objects;
 import java.util.Set;
 import java.util.concurrent.TimeUnit;
 import java.util.function.Predicate;
@@ -40,6 +42,8 @@ import static it.aboutbits.postgresql.crd.defaultprivilege.DefaultPrivilegeObjec
 import static it.aboutbits.postgresql.crd.defaultprivilege.DefaultPrivilegeObjectType.TABLE;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatExceptionOfType;
+import static org.jooq.impl.DSL.quotedName;
+import static org.jooq.impl.DSL.val;
 
 @QuarkusTest
 @RequiredArgsConstructor
@@ -716,6 +720,72 @@ class DefaultPrivilegeReconcilerTest {
         }
     }
 
+    @Nested
+    class ExactNameTests {
+        @Test
+        @DisplayName("Should grant and revoke default privileges for the owner, role and schema with the exact names, not for their lower-case twins")
+        void defaultPrivilegeWithExactNames() {
+            // given
+            var clusterConnectionMain = given.one()
+                    .clusterConnection()
+                    .returnFirst();
+
+            var database = given.one()
+                    .database()
+                    .withClusterConnectionName(clusterConnectionMain.getMetadata().getName())
+                    .withReclaimPolicy(DELETE)
+                    .returnFirst();
+
+            var clusterConnectionDb = given.one()
+                    .clusterConnection()
+                    .withDatabase(database.getSpec().getName())
+                    .returnFirst();
+
+            var databaseName = database.getSpec().getName();
+            var mainDatabaseName = clusterConnectionMain.getSpec().getDatabase();
+
+            for (var name : List.of("Exact_Owner", "exact_owner", "Exact_Grantee", "exact_grantee")) {
+                execute(clusterConnectionMain, mainDatabaseName, "drop role if exists {0}", quotedName(name));
+                execute(clusterConnectionMain, mainDatabaseName, "create role {0}", quotedName(name));
+            }
+            execute(clusterConnectionDb, databaseName, "create schema {0}", quotedName("Reporting"));
+            execute(clusterConnectionDb, databaseName, "create schema {0}", quotedName("reporting"));
+
+            // when
+            var defaultPrivilege = given.one()
+                    .defaultPrivilege()
+                    .withClusterConnectionName(clusterConnectionDb.getMetadata().getName())
+                    .withDatabase(databaseName)
+                    .withOwner("Exact_Owner")
+                    .withRole("Exact_Grantee")
+                    .withSchema("Reporting")
+                    .withObjectType(TABLE)
+                    .withPrivileges(SELECT)
+                    .returnFirst();
+
+            // then
+            assertThat(defaultPrivilege.getStatus().getPhase()).isEqualTo(CRPhase.READY);
+            assertThat(hasDefaultTableSelect(clusterConnectionDb, databaseName, "Exact_Owner", "Reporting", "Exact_Grantee")).isTrue();
+            assertThat(hasDefaultTableSelect(clusterConnectionDb, databaseName, "exact_owner", "reporting", "exact_grantee")).isFalse();
+
+            // when
+            kubernetesClient.resources(DefaultPrivilege.class)
+                    .resource(defaultPrivilege)
+                    .withTimeout(5, TimeUnit.SECONDS)
+                    .delete();
+
+            // then
+            assertThat(hasDefaultTableSelect(clusterConnectionDb, databaseName, "Exact_Owner", "Reporting", "Exact_Grantee")).isFalse();
+
+            // cleanup
+            execute(clusterConnectionDb, databaseName, "drop schema {0} cascade", quotedName("Reporting"));
+            execute(clusterConnectionDb, databaseName, "drop schema {0} cascade", quotedName("reporting"));
+            for (var name : List.of("Exact_Owner", "exact_owner", "Exact_Grantee", "exact_grantee")) {
+                execute(clusterConnectionMain, mainDatabaseName, "drop role {0}", quotedName(name));
+            }
+        }
+    }
+
     @Test
     @DisplayName(
             "When the ClusterConnection of an up-to-date DefaultPrivilege is back, the DefaultPrivilege should be reconciled to READY"
@@ -799,6 +869,50 @@ class DefaultPrivilegeReconcilerTest {
                         5,
                         TimeUnit.SECONDS
                 );
+    }
+
+    private void execute(
+            ClusterConnection clusterConnection,
+            String databaseName,
+            String sql,
+            QueryPart... parts
+    ) {
+        try (var dsl = postgreSQLContextFactory.getDSLContext(clusterConnection, databaseName)) {
+            dsl.execute(sql, parts);
+        }
+    }
+
+    /// Whether `pg_default_acl` gives `role` the default privilege `SELECT` on the new tables of `owner` in `schema`,
+    /// read with SQL independent of [DefaultPrivilegeService].
+    private boolean hasDefaultTableSelect(
+            ClusterConnection clusterConnection,
+            String databaseName,
+            String owner,
+            String schema,
+            String role
+    ) {
+        try (var dsl = postgreSQLContextFactory.getDSLContext(clusterConnection, databaseName)) {
+            return Objects.equals(
+                    dsl.fetchValue(
+                            """
+                            select exists (
+                                select 1
+                                from pg_catalog.pg_default_acl d
+                                cross join pg_catalog.aclexplode(d.defaclacl) a
+                                where d.defaclrole = pg_catalog.quote_ident({0})::regrole
+                                  and d.defaclnamespace = pg_catalog.quote_ident({1})::regnamespace
+                                  and d.defaclobjtype = 'r'
+                                  and a.grantee = pg_catalog.quote_ident({2})::regrole
+                                  and a.privilege_type = 'SELECT'
+                            )
+                            """,
+                            val(owner),
+                            val(schema),
+                            val(role)
+                    ),
+                    true
+            );
+        }
     }
 
     private static void assertThatDefaultPrivilegeHasStatus(

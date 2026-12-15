@@ -1,14 +1,39 @@
 package it.aboutbits.postgresql.core;
 
+import org.jooq.Field;
 import org.jooq.QueryPart;
+import org.jooq.impl.SQLDataType;
 import org.jspecify.annotations.NullMarked;
+import org.jspecify.annotations.Nullable;
 
 import java.util.List;
 
+import static org.jooq.impl.DSL.field;
 import static org.jooq.impl.DSL.sql;
+import static org.jooq.impl.DSL.val;
 
 @NullMarked
 public final class SQLUtil {
+    /// The OID of a role, found by its exact name.
+    public static Field<Long> roleOid(String role) {
+        return field(
+                // language=SQL
+                "quote_ident({0})::regrole",
+                SQLDataType.BIGINT,
+                val(role)
+        );
+    }
+
+    /// The OID of a schema, found by its exact name.
+    public static Field<Long> namespaceOid(@Nullable String schema) {
+        return field(
+                // language=SQL
+                "quote_ident({0})::regnamespace",
+                SQLDataType.BIGINT,
+                val(schema)
+        );
+    }
+
     public static QueryPart concatenateQueryPartsWithSpaces(List<? extends QueryPart> parts) {
         return concatenateQueryParts(parts, " ");
     }
