@@ -15,7 +15,9 @@ import java.util.Objects;
 import java.util.Set;
 import java.util.stream.Collectors;
 
+import static it.aboutbits.postgresql.core.SQLUtil.namespaceExists;
 import static it.aboutbits.postgresql.core.SQLUtil.namespaceOid;
+import static it.aboutbits.postgresql.core.SQLUtil.roleExists;
 import static it.aboutbits.postgresql.core.SQLUtil.roleOid;
 import static it.aboutbits.postgresql.core.infrastructure.persistence.Tables.ACLEXPLODE;
 import static it.aboutbits.postgresql.core.infrastructure.persistence.Tables.PG_CLASS;
@@ -28,10 +30,32 @@ import static org.jooq.impl.DSL.noCondition;
 import static org.jooq.impl.DSL.query;
 import static org.jooq.impl.DSL.quotedName;
 import static org.jooq.impl.DSL.role;
+import static org.jooq.impl.DSL.selectOne;
 
 @Singleton
 @NullMarked
 public class GrantService {
+    /// Whether the `role` and, when set, the `schema` exist, found by their exact names.
+    public boolean roleAndSchemaExist(
+            DSLContext tx,
+            GrantSpec spec
+    ) {
+        var role = spec.getRole();
+        var schema = spec.getSchema();
+
+        /*
+         * select exists (
+         *   select 1
+         *   where to_regrole(quote_ident('<role_name>')) is not null
+         *     and to_regnamespace(quote_ident('<schema_name>')) is not null -- Only if the schema is set
+         * )
+         */
+        return tx.fetchExists(selectOne().where(
+                roleExists(role),
+                schema == null ? noCondition() : namespaceExists(schema)
+        ));
+    }
+
     /// Determines all existing privileges for the specified `role`, when applicable `schema`, and the given `objectType`.
     ///
     /// @param tx   The [DSLContext] for database operations.

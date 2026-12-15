@@ -121,6 +121,34 @@ class SQLUtilTest {
         }
     }
 
+    @Nested
+    class RoleExists {
+        @Test
+        @DisplayName("should check the role by its exact name without failing for a missing role")
+        void shouldCheckTheRoleByItsExactName() {
+            // given / when
+            var result = SQLUtil.roleExists("App");
+
+            // then
+            assertThat(render(result)).isEqualTo("(to_regrole(quote_ident(?)) is not null)");
+            assertThat(bindValues(result)).containsExactly("App");
+        }
+    }
+
+    @Nested
+    class NamespaceExists {
+        @Test
+        @DisplayName("should check the schema by its exact name without failing for a missing schema")
+        void shouldCheckTheSchemaByItsExactName() {
+            // given / when
+            var result = SQLUtil.namespaceExists("App");
+
+            // then
+            assertThat(render(result)).isEqualTo("(to_regnamespace(quote_ident(?)) is not null)");
+            assertThat(bindValues(result)).containsExactly("App");
+        }
+    }
+
     private static String render(QueryPart queryPart) {
         return using(SQLDialect.POSTGRES).render(queryPart);
     }

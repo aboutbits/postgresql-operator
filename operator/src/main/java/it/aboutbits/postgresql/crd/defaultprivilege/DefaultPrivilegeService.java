@@ -9,7 +9,9 @@ import org.jspecify.annotations.NullMarked;
 
 import java.util.Set;
 
+import static it.aboutbits.postgresql.core.SQLUtil.namespaceExists;
 import static it.aboutbits.postgresql.core.SQLUtil.namespaceOid;
+import static it.aboutbits.postgresql.core.SQLUtil.roleExists;
 import static it.aboutbits.postgresql.core.SQLUtil.roleOid;
 import static it.aboutbits.postgresql.core.infrastructure.persistence.Tables.ACLEXPLODE;
 import static it.aboutbits.postgresql.core.infrastructure.persistence.Tables.PG_DEFAULT_ACL;
@@ -18,11 +20,36 @@ import static org.jooq.impl.DSL.noCondition;
 import static org.jooq.impl.DSL.query;
 import static org.jooq.impl.DSL.quotedName;
 import static org.jooq.impl.DSL.role;
+import static org.jooq.impl.DSL.selectOne;
 import static org.jooq.impl.DSL.sql;
 
 @Singleton
 @NullMarked
 public class DefaultPrivilegeService {
+    /// Whether the `owner`, the `role` and, when set, the `schema` exist, found by their exact names.
+    public boolean ownerRoleAndSchemaExist(
+            DSLContext tx,
+            DefaultPrivilegeSpec spec
+    ) {
+        var owner = spec.getOwner();
+        var role = spec.getRole();
+        var schema = spec.getSchema();
+
+        /*
+         * select exists (
+         *   select 1
+         *   where to_regrole(quote_ident('<owner_name>')) is not null
+         *     and to_regrole(quote_ident('<role_name>')) is not null
+         *     and to_regnamespace(quote_ident('<schema_name>')) is not null -- Only if the schema is set
+         * )
+         */
+        return tx.fetchExists(selectOne().where(
+                roleExists(owner),
+                roleExists(role),
+                schema == null ? noCondition() : namespaceExists(schema)
+        ));
+    }
+
     /// Determines all existing default privileges for the specified `role`, `schema`, and the given `objectType`.
     ///
     /// @param tx   The [DSLContext] for database operations.

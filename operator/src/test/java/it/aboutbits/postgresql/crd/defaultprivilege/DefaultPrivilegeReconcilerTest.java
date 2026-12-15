@@ -784,6 +784,241 @@ class DefaultPrivilegeReconcilerTest {
                 execute(clusterConnectionMain, mainDatabaseName, "drop role {0}", quotedName(name));
             }
         }
+
+        @Test
+        @DisplayName("Should reconcile to ERROR and still delete the DefaultPrivilege when its role exists only in lower case")
+        void deleteWhenRoleExistsOnlyInLowerCase() {
+            // given
+            var clusterConnectionMain = given.one()
+                    .clusterConnection()
+                    .returnFirst();
+
+            var database = given.one()
+                    .database()
+                    .withClusterConnectionName(clusterConnectionMain.getMetadata().getName())
+                    .withReclaimPolicy(DELETE)
+                    .returnFirst();
+
+            var clusterConnectionDb = given.one()
+                    .clusterConnection()
+                    .withDatabase(database.getSpec().getName())
+                    .returnFirst();
+
+            var databaseName = database.getSpec().getName();
+            var mainDatabaseName = clusterConnectionMain.getSpec().getDatabase();
+
+            for (var name : List.of("Exact_Grantee", "exact_owner", "exact_grantee")) {
+                execute(clusterConnectionMain, mainDatabaseName, "drop role if exists {0}", quotedName(name));
+            }
+            for (var name : List.of("exact_owner", "exact_grantee")) {
+                execute(clusterConnectionMain, mainDatabaseName, "create role {0}", quotedName(name));
+            }
+            execute(clusterConnectionDb, databaseName, "create schema {0}", quotedName("reporting"));
+            // The entry of the twin makes this test fail when the delete does not check that the role exists
+            execute(
+                    clusterConnectionDb,
+                    databaseName,
+                    "alter default privileges for role {0} in schema {1} grant select on tables to {2}",
+                    quotedName("exact_owner"),
+                    quotedName("reporting"),
+                    quotedName("exact_grantee")
+            );
+
+            // when
+            var defaultPrivilege = given.one()
+                    .defaultPrivilege()
+                    .withClusterConnectionName(clusterConnectionDb.getMetadata().getName())
+                    .withDatabase(databaseName)
+                    .withOwner("exact_owner")
+                    .withRole("Exact_Grantee")
+                    .withSchema("reporting")
+                    .withObjectType(TABLE)
+                    .withPrivileges(SELECT)
+                    .returnFirst();
+
+            // then
+            assertThat(defaultPrivilege.getStatus().getPhase()).isEqualTo(CRPhase.ERROR);
+
+            // when
+            kubernetesClient.resources(DefaultPrivilege.class)
+                    .resource(defaultPrivilege)
+                    .withTimeout(5, TimeUnit.SECONDS)
+                    .delete();
+
+            // then
+            assertThat(kubernetesClient.resources(DefaultPrivilege.class).resource(defaultPrivilege).get()).isNull();
+            assertThat(hasDefaultTableSelect(clusterConnectionDb, databaseName, "exact_owner", "reporting", "exact_grantee")).isTrue();
+
+            // cleanup
+            execute(
+                    clusterConnectionDb,
+                    databaseName,
+                    "alter default privileges for role {0} in schema {1} revoke select on tables from {2}",
+                    quotedName("exact_owner"),
+                    quotedName("reporting"),
+                    quotedName("exact_grantee")
+            );
+            execute(clusterConnectionDb, databaseName, "drop schema {0} cascade", quotedName("reporting"));
+            for (var name : List.of("exact_owner", "exact_grantee")) {
+                execute(clusterConnectionMain, mainDatabaseName, "drop role {0}", quotedName(name));
+            }
+        }
+
+        @Test
+        @DisplayName("Should reconcile to ERROR and still delete the DefaultPrivilege when its owner exists only in lower case")
+        void deleteWhenOwnerExistsOnlyInLowerCase() {
+            // given
+            var clusterConnectionMain = given.one()
+                    .clusterConnection()
+                    .returnFirst();
+
+            var database = given.one()
+                    .database()
+                    .withClusterConnectionName(clusterConnectionMain.getMetadata().getName())
+                    .withReclaimPolicy(DELETE)
+                    .returnFirst();
+
+            var clusterConnectionDb = given.one()
+                    .clusterConnection()
+                    .withDatabase(database.getSpec().getName())
+                    .returnFirst();
+
+            var databaseName = database.getSpec().getName();
+            var mainDatabaseName = clusterConnectionMain.getSpec().getDatabase();
+
+            for (var name : List.of("Exact_Owner", "exact_owner", "exact_grantee")) {
+                execute(clusterConnectionMain, mainDatabaseName, "drop role if exists {0}", quotedName(name));
+            }
+            for (var name : List.of("exact_owner", "exact_grantee")) {
+                execute(clusterConnectionMain, mainDatabaseName, "create role {0}", quotedName(name));
+            }
+            execute(clusterConnectionDb, databaseName, "create schema {0}", quotedName("reporting"));
+            // The entry of the twin makes this test fail when the delete does not check that the owner exists
+            execute(
+                    clusterConnectionDb,
+                    databaseName,
+                    "alter default privileges for role {0} in schema {1} grant select on tables to {2}",
+                    quotedName("exact_owner"),
+                    quotedName("reporting"),
+                    quotedName("exact_grantee")
+            );
+
+            // when
+            var defaultPrivilege = given.one()
+                    .defaultPrivilege()
+                    .withClusterConnectionName(clusterConnectionDb.getMetadata().getName())
+                    .withDatabase(databaseName)
+                    .withOwner("Exact_Owner")
+                    .withRole("exact_grantee")
+                    .withSchema("reporting")
+                    .withObjectType(TABLE)
+                    .withPrivileges(SELECT)
+                    .returnFirst();
+
+            // then
+            assertThat(defaultPrivilege.getStatus().getPhase()).isEqualTo(CRPhase.ERROR);
+
+            // when
+            kubernetesClient.resources(DefaultPrivilege.class)
+                    .resource(defaultPrivilege)
+                    .withTimeout(5, TimeUnit.SECONDS)
+                    .delete();
+
+            // then
+            assertThat(kubernetesClient.resources(DefaultPrivilege.class).resource(defaultPrivilege).get()).isNull();
+            assertThat(hasDefaultTableSelect(clusterConnectionDb, databaseName, "exact_owner", "reporting", "exact_grantee")).isTrue();
+
+            // cleanup
+            execute(
+                    clusterConnectionDb,
+                    databaseName,
+                    "alter default privileges for role {0} in schema {1} revoke select on tables from {2}",
+                    quotedName("exact_owner"),
+                    quotedName("reporting"),
+                    quotedName("exact_grantee")
+            );
+            execute(clusterConnectionDb, databaseName, "drop schema {0} cascade", quotedName("reporting"));
+            for (var name : List.of("exact_owner", "exact_grantee")) {
+                execute(clusterConnectionMain, mainDatabaseName, "drop role {0}", quotedName(name));
+            }
+        }
+
+        @Test
+        @DisplayName("Should reconcile to ERROR and still delete the DefaultPrivilege when its schema exists only in lower case")
+        void deleteWhenSchemaExistsOnlyInLowerCase() {
+            // given
+            var clusterConnectionMain = given.one()
+                    .clusterConnection()
+                    .returnFirst();
+
+            var database = given.one()
+                    .database()
+                    .withClusterConnectionName(clusterConnectionMain.getMetadata().getName())
+                    .withReclaimPolicy(DELETE)
+                    .returnFirst();
+
+            var clusterConnectionDb = given.one()
+                    .clusterConnection()
+                    .withDatabase(database.getSpec().getName())
+                    .returnFirst();
+
+            var databaseName = database.getSpec().getName();
+            var mainDatabaseName = clusterConnectionMain.getSpec().getDatabase();
+
+            for (var name : List.of("exact_owner", "exact_grantee")) {
+                execute(clusterConnectionMain, mainDatabaseName, "drop role if exists {0}", quotedName(name));
+                execute(clusterConnectionMain, mainDatabaseName, "create role {0}", quotedName(name));
+            }
+            execute(clusterConnectionDb, databaseName, "create schema {0}", quotedName("reporting"));
+            // The entry of the twin makes this test fail when the delete does not check that the schema exists
+            execute(
+                    clusterConnectionDb,
+                    databaseName,
+                    "alter default privileges for role {0} in schema {1} grant select on tables to {2}",
+                    quotedName("exact_owner"),
+                    quotedName("reporting"),
+                    quotedName("exact_grantee")
+            );
+
+            // when
+            var defaultPrivilege = given.one()
+                    .defaultPrivilege()
+                    .withClusterConnectionName(clusterConnectionDb.getMetadata().getName())
+                    .withDatabase(databaseName)
+                    .withOwner("exact_owner")
+                    .withRole("exact_grantee")
+                    .withSchema("Reporting")
+                    .withObjectType(TABLE)
+                    .withPrivileges(SELECT)
+                    .returnFirst();
+
+            // then
+            assertThat(defaultPrivilege.getStatus().getPhase()).isEqualTo(CRPhase.ERROR);
+
+            // when
+            kubernetesClient.resources(DefaultPrivilege.class)
+                    .resource(defaultPrivilege)
+                    .withTimeout(5, TimeUnit.SECONDS)
+                    .delete();
+
+            // then
+            assertThat(kubernetesClient.resources(DefaultPrivilege.class).resource(defaultPrivilege).get()).isNull();
+            assertThat(hasDefaultTableSelect(clusterConnectionDb, databaseName, "exact_owner", "reporting", "exact_grantee")).isTrue();
+
+            // cleanup
+            execute(
+                    clusterConnectionDb,
+                    databaseName,
+                    "alter default privileges for role {0} in schema {1} revoke select on tables from {2}",
+                    quotedName("exact_owner"),
+                    quotedName("reporting"),
+                    quotedName("exact_grantee")
+            );
+            execute(clusterConnectionDb, databaseName, "drop schema {0} cascade", quotedName("reporting"));
+            for (var name : List.of("exact_owner", "exact_grantee")) {
+                execute(clusterConnectionMain, mainDatabaseName, "drop role {0}", quotedName(name));
+            }
+        }
     }
 
     @Test

@@ -1727,6 +1727,135 @@ class GrantReconcilerTest {
             execute(clusterConnectionDb, databaseName, "drop schema {0} cascade", quotedName("reporting"));
             dropRoleAndLowerCaseTwin(clusterConnectionMain, mainDatabaseName, EXACT_ROLE);
         }
+
+        @Test
+        @DisplayName("Should reconcile to ERROR and still delete the Grant when its role exists only in lower case")
+        void deleteWhenRoleExistsOnlyInLowerCase() {
+            // given
+            var clusterConnectionMain = given.one()
+                    .clusterConnection()
+                    .returnFirst();
+
+            var database = given.one()
+                    .database()
+                    .withClusterConnectionName(clusterConnectionMain.getMetadata().getName())
+                    .withReclaimPolicy(DELETE)
+                    .returnFirst();
+
+            var clusterConnectionDb = given.one()
+                    .clusterConnection()
+                    .withDatabase(database.getSpec().getName())
+                    .returnFirst();
+
+            var schema = given.one()
+                    .schema()
+                    .withClusterConnectionName(clusterConnectionDb.getMetadata().getName())
+                    .withDatabase(database.getSpec().getName())
+                    .withReclaimPolicy(DELETE)
+                    .returnFirst();
+
+            var databaseName = database.getSpec().getName();
+            var schemaName = schema.getSpec().getName();
+            var mainDatabaseName = clusterConnectionMain.getSpec().getDatabase();
+            var table = dsl().render(quotedName(schemaName, "test_table"));
+
+            execute(clusterConnectionMain, mainDatabaseName, "drop role if exists {0}", quotedName(EXACT_ROLE));
+            execute(clusterConnectionMain, mainDatabaseName, "drop role if exists {0}", quotedName(EXACT_ROLE_TWIN));
+            execute(clusterConnectionMain, mainDatabaseName, "create role {0}", quotedName(EXACT_ROLE_TWIN));
+            createTable(clusterConnectionDb, databaseName, schemaName, "test_table");
+            // The ACL entry of the twin makes this test fail when the delete does not check that the role exists
+            execute(clusterConnectionDb, databaseName, "grant select on {0} to {1}", quotedName(schemaName, "test_table"), quotedName(EXACT_ROLE_TWIN));
+
+            // when
+            var grant = given.one()
+                    .grant()
+                    .withClusterConnectionName(clusterConnectionDb.getMetadata().getName())
+                    .withDatabase(databaseName)
+                    .withSchema(schemaName)
+                    .withRole(EXACT_ROLE)
+                    .withObjectType(TABLE)
+                    .withObjects("test_table")
+                    .withPrivileges(SELECT)
+                    .returnFirst();
+
+            // then
+            assertThat(grant.getStatus().getPhase()).isEqualTo(CRPhase.ERROR);
+
+            // when
+            kubernetesClient.resources(Grant.class)
+                    .resource(grant)
+                    .withTimeout(5, TimeUnit.SECONDS)
+                    .delete();
+
+            // then
+            assertThat(kubernetesClient.resources(Grant.class).resource(grant).get()).isNull();
+            assertThat(roleHasPrivilege(clusterConnectionDb, databaseName, "has_table_privilege({0}, {1}, 'SELECT')", EXACT_ROLE_TWIN, table)).isTrue();
+
+            // cleanup
+            deleteTable(clusterConnectionDb, databaseName, schemaName, "test_table");
+            execute(clusterConnectionMain, mainDatabaseName, "drop role {0}", quotedName(EXACT_ROLE_TWIN));
+        }
+
+        @Test
+        @DisplayName("Should reconcile to ERROR and still delete the Grant when its schema exists only in lower case")
+        void deleteWhenSchemaExistsOnlyInLowerCase() {
+            // given
+            var clusterConnectionMain = given.one()
+                    .clusterConnection()
+                    .returnFirst();
+
+            var database = given.one()
+                    .database()
+                    .withClusterConnectionName(clusterConnectionMain.getMetadata().getName())
+                    .withReclaimPolicy(DELETE)
+                    .returnFirst();
+
+            var clusterConnectionDb = given.one()
+                    .clusterConnection()
+                    .withDatabase(database.getSpec().getName())
+                    .returnFirst();
+
+            var role = given.one()
+                    .role()
+                    .withClusterConnectionName(clusterConnectionMain.getMetadata().getName())
+                    .returnFirst();
+
+            var databaseName = database.getSpec().getName();
+            var roleName = role.getSpec().getName();
+            var lowerCaseTable = dsl().render(quotedName("reporting", "test_table"));
+
+            execute(clusterConnectionDb, databaseName, "create schema {0}", quotedName("reporting"));
+            createTable(clusterConnectionDb, databaseName, "reporting", "test_table");
+            execute(clusterConnectionDb, databaseName, "grant select on {0} to {1}", quotedName("reporting", "test_table"), quotedName(roleName));
+
+            // when
+            var grant = given.one()
+                    .grant()
+                    .withClusterConnectionName(clusterConnectionDb.getMetadata().getName())
+                    .withDatabase(databaseName)
+                    .withSchema("Reporting")
+                    .withRole(roleName)
+                    .withObjectType(TABLE)
+                    .withObjects(List.of())
+                    .withPrivileges(SELECT)
+                    .returnFirst();
+
+            // then
+            assertThat(grant.getStatus().getPhase()).isEqualTo(CRPhase.ERROR);
+
+            // when
+            kubernetesClient.resources(Grant.class)
+                    .resource(grant)
+                    .withTimeout(5, TimeUnit.SECONDS)
+                    .delete();
+
+            // then
+            assertThat(kubernetesClient.resources(Grant.class).resource(grant).get()).isNull();
+            assertThat(roleHasPrivilege(clusterConnectionDb, databaseName, "has_table_privilege({0}, {1}, 'SELECT')", roleName, lowerCaseTable)).isTrue();
+
+            // cleanup
+            execute(clusterConnectionDb, databaseName, "drop schema {0} cascade", quotedName("reporting"));
+        }
     }
 
     @Test

@@ -1,5 +1,6 @@
 package it.aboutbits.postgresql.core;
 
+import org.jooq.Condition;
 import org.jooq.Field;
 import org.jooq.QueryPart;
 import org.jooq.impl.SQLDataType;
@@ -8,6 +9,7 @@ import org.jspecify.annotations.Nullable;
 
 import java.util.List;
 
+import static org.jooq.impl.DSL.condition;
 import static org.jooq.impl.DSL.field;
 import static org.jooq.impl.DSL.sql;
 import static org.jooq.impl.DSL.val;
@@ -30,6 +32,25 @@ public final class SQLUtil {
                 // language=SQL
                 "quote_ident({0})::regnamespace",
                 SQLDataType.BIGINT,
+                val(schema)
+        );
+    }
+
+    /// Whether a role with the exact name exists. Unlike [#roleOid(String)], it does not fail for a missing role.
+    public static Condition roleExists(String role) {
+        return condition(
+                // language=SQL
+                "to_regrole(quote_ident({0})) is not null",
+                val(role)
+        );
+    }
+
+    /// Whether a schema with the exact name exists. Unlike [#namespaceOid(String)], it does not fail for a missing
+    /// schema.
+    public static Condition namespaceExists(String schema) {
+        return condition(
+                // language=SQL
+                "to_regnamespace(quote_ident({0})) is not null",
                 val(schema)
         );
     }
