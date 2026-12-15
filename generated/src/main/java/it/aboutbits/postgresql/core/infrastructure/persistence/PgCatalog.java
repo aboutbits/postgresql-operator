@@ -11,8 +11,11 @@ import it.aboutbits.postgresql.core.infrastructure.persistence.tables.PgClass;
 import it.aboutbits.postgresql.core.infrastructure.persistence.tables.PgDatabase;
 import it.aboutbits.postgresql.core.infrastructure.persistence.tables.PgDbRoleSetting;
 import it.aboutbits.postgresql.core.infrastructure.persistence.tables.PgDefaultAcl;
+import it.aboutbits.postgresql.core.infrastructure.persistence.tables.PgInitPrivs;
 import it.aboutbits.postgresql.core.infrastructure.persistence.tables.PgNamespace;
+import it.aboutbits.postgresql.core.infrastructure.persistence.tables.PgProc;
 import it.aboutbits.postgresql.core.infrastructure.persistence.tables.PgRoles;
+import it.aboutbits.postgresql.core.infrastructure.persistence.tables.PgType;
 import it.aboutbits.postgresql.core.infrastructure.persistence.tables.records.AclexplodeRecord;
 
 import java.util.Arrays;
@@ -120,14 +123,29 @@ public class PgCatalog extends SchemaImpl {
     public final PgDefaultAcl PG_DEFAULT_ACL = PgDefaultAcl.PG_DEFAULT_ACL;
 
     /**
+     * The table <code>pg_catalog.pg_init_privs</code>.
+     */
+    public final PgInitPrivs PG_INIT_PRIVS = PgInitPrivs.PG_INIT_PRIVS;
+
+    /**
      * The table <code>pg_catalog.pg_namespace</code>.
      */
     public final PgNamespace PG_NAMESPACE = PgNamespace.PG_NAMESPACE;
 
     /**
+     * The table <code>pg_catalog.pg_proc</code>.
+     */
+    public final PgProc PG_PROC = PgProc.PG_PROC;
+
+    /**
      * The table <code>pg_catalog.pg_roles</code>.
      */
     public final PgRoles PG_ROLES = PgRoles.PG_ROLES;
+
+    /**
+     * The table <code>pg_catalog.pg_type</code>.
+     */
+    public final PgType PG_TYPE = PgType.PG_TYPE;
 
     /**
      * No further instances allowed
@@ -154,8 +172,11 @@ public class PgCatalog extends SchemaImpl {
             PgDatabase.PG_DATABASE,
             PgDbRoleSetting.PG_DB_ROLE_SETTING,
             PgDefaultAcl.PG_DEFAULT_ACL,
+            PgInitPrivs.PG_INIT_PRIVS,
             PgNamespace.PG_NAMESPACE,
-            PgRoles.PG_ROLES
+            PgProc.PG_PROC,
+            PgRoles.PG_ROLES,
+            PgType.PG_TYPE
         );
     }
 }

@@ -11,8 +11,11 @@ import it.aboutbits.postgresql.core.infrastructure.persistence.tables.PgClass;
 import it.aboutbits.postgresql.core.infrastructure.persistence.tables.PgDatabase;
 import it.aboutbits.postgresql.core.infrastructure.persistence.tables.PgDbRoleSetting;
 import it.aboutbits.postgresql.core.infrastructure.persistence.tables.PgDefaultAcl;
+import it.aboutbits.postgresql.core.infrastructure.persistence.tables.PgInitPrivs;
 import it.aboutbits.postgresql.core.infrastructure.persistence.tables.PgNamespace;
+import it.aboutbits.postgresql.core.infrastructure.persistence.tables.PgProc;
 import it.aboutbits.postgresql.core.infrastructure.persistence.tables.PgRoles;
+import it.aboutbits.postgresql.core.infrastructure.persistence.tables.PgType;
 import it.aboutbits.postgresql.core.infrastructure.persistence.tables.records.AclexplodeRecord;
 
 import javax.annotation.processing.Generated;
@@ -105,12 +108,27 @@ public class Tables {
     public static final PgDefaultAcl PG_DEFAULT_ACL = PgDefaultAcl.PG_DEFAULT_ACL;
 
     /**
+     * The table <code>pg_catalog.pg_init_privs</code>.
+     */
+    public static final PgInitPrivs PG_INIT_PRIVS = PgInitPrivs.PG_INIT_PRIVS;
+
+    /**
      * The table <code>pg_catalog.pg_namespace</code>.
      */
     public static final PgNamespace PG_NAMESPACE = PgNamespace.PG_NAMESPACE;
 
     /**
+     * The table <code>pg_catalog.pg_proc</code>.
+     */
+    public static final PgProc PG_PROC = PgProc.PG_PROC;
+
+    /**
      * The table <code>pg_catalog.pg_roles</code>.
      */
     public static final PgRoles PG_ROLES = PgRoles.PG_ROLES;
+
+    /**
+     * The table <code>pg_catalog.pg_type</code>.
+     */
+    public static final PgType PG_TYPE = PgType.PG_TYPE;
 }

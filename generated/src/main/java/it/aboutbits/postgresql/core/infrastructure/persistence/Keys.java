@@ -10,14 +10,20 @@ import it.aboutbits.postgresql.core.infrastructure.persistence.tables.PgClass;
 import it.aboutbits.postgresql.core.infrastructure.persistence.tables.PgDatabase;
 import it.aboutbits.postgresql.core.infrastructure.persistence.tables.PgDbRoleSetting;
 import it.aboutbits.postgresql.core.infrastructure.persistence.tables.PgDefaultAcl;
+import it.aboutbits.postgresql.core.infrastructure.persistence.tables.PgInitPrivs;
 import it.aboutbits.postgresql.core.infrastructure.persistence.tables.PgNamespace;
+import it.aboutbits.postgresql.core.infrastructure.persistence.tables.PgProc;
+import it.aboutbits.postgresql.core.infrastructure.persistence.tables.PgType;
 import it.aboutbits.postgresql.core.infrastructure.persistence.tables.records.PgAuthMembersRecord;
 import it.aboutbits.postgresql.core.infrastructure.persistence.tables.records.PgAuthidRecord;
 import it.aboutbits.postgresql.core.infrastructure.persistence.tables.records.PgClassRecord;
 import it.aboutbits.postgresql.core.infrastructure.persistence.tables.records.PgDatabaseRecord;
 import it.aboutbits.postgresql.core.infrastructure.persistence.tables.records.PgDbRoleSettingRecord;
 import it.aboutbits.postgresql.core.infrastructure.persistence.tables.records.PgDefaultAclRecord;
+import it.aboutbits.postgresql.core.infrastructure.persistence.tables.records.PgInitPrivsRecord;
 import it.aboutbits.postgresql.core.infrastructure.persistence.tables.records.PgNamespaceRecord;
+import it.aboutbits.postgresql.core.infrastructure.persistence.tables.records.PgProcRecord;
+import it.aboutbits.postgresql.core.infrastructure.persistence.tables.records.PgTypeRecord;
 
 import javax.annotation.processing.Generated;
 
@@ -57,6 +63,11 @@ public class Keys {
     public static final UniqueKey<PgDbRoleSettingRecord> PG_DB_ROLE_SETTING_DATABASEID_ROL_INDEX = Internal.createUniqueKey(PgDbRoleSetting.PG_DB_ROLE_SETTING, DSL.name("pg_db_role_setting_databaseid_rol_index"), new TableField[] { PgDbRoleSetting.PG_DB_ROLE_SETTING.SETDATABASE, PgDbRoleSetting.PG_DB_ROLE_SETTING.SETROLE }, true);
     public static final UniqueKey<PgDefaultAclRecord> PG_DEFAULT_ACL_OID_INDEX = Internal.createUniqueKey(PgDefaultAcl.PG_DEFAULT_ACL, DSL.name("pg_default_acl_oid_index"), new TableField[] { PgDefaultAcl.PG_DEFAULT_ACL.OID }, true);
     public static final UniqueKey<PgDefaultAclRecord> PG_DEFAULT_ACL_ROLE_NSP_OBJ_INDEX = Internal.createUniqueKey(PgDefaultAcl.PG_DEFAULT_ACL, DSL.name("pg_default_acl_role_nsp_obj_index"), new TableField[] { PgDefaultAcl.PG_DEFAULT_ACL.DEFACLROLE, PgDefaultAcl.PG_DEFAULT_ACL.DEFACLNAMESPACE, PgDefaultAcl.PG_DEFAULT_ACL.DEFACLOBJTYPE }, true);
+    public static final UniqueKey<PgInitPrivsRecord> PG_INIT_PRIVS_O_C_O_INDEX = Internal.createUniqueKey(PgInitPrivs.PG_INIT_PRIVS, DSL.name("pg_init_privs_o_c_o_index"), new TableField[] { PgInitPrivs.PG_INIT_PRIVS.OBJOID, PgInitPrivs.PG_INIT_PRIVS.CLASSOID, PgInitPrivs.PG_INIT_PRIVS.OBJSUBID }, true);
     public static final UniqueKey<PgNamespaceRecord> PG_NAMESPACE_NSPNAME_INDEX = Internal.createUniqueKey(PgNamespace.PG_NAMESPACE, DSL.name("pg_namespace_nspname_index"), new TableField[] { PgNamespace.PG_NAMESPACE.NSPNAME }, true);
     public static final UniqueKey<PgNamespaceRecord> PG_NAMESPACE_OID_INDEX = Internal.createUniqueKey(PgNamespace.PG_NAMESPACE, DSL.name("pg_namespace_oid_index"), new TableField[] { PgNamespace.PG_NAMESPACE.OID }, true);
+    public static final UniqueKey<PgProcRecord> PG_PROC_OID_INDEX = Internal.createUniqueKey(PgProc.PG_PROC, DSL.name("pg_proc_oid_index"), new TableField[] { PgProc.PG_PROC.OID }, true);
+    public static final UniqueKey<PgProcRecord> PG_PROC_PRONAME_ARGS_NSP_INDEX = Internal.createUniqueKey(PgProc.PG_PROC, DSL.name("pg_proc_proname_args_nsp_index"), new TableField[] { PgProc.PG_PROC.PRONAME, PgProc.PG_PROC.PROARGTYPES, PgProc.PG_PROC.PRONAMESPACE }, true);
+    public static final UniqueKey<PgTypeRecord> PG_TYPE_OID_INDEX = Internal.createUniqueKey(PgType.PG_TYPE, DSL.name("pg_type_oid_index"), new TableField[] { PgType.PG_TYPE.OID }, true);
+    public static final UniqueKey<PgTypeRecord> PG_TYPE_TYPNAME_NSP_INDEX = Internal.createUniqueKey(PgType.PG_TYPE, DSL.name("pg_type_typname_nsp_index"), new TableField[] { PgType.PG_TYPE.TYPNAME, PgType.PG_TYPE.TYPNAMESPACE }, true);
 }
