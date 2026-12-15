@@ -814,6 +814,118 @@ class DefaultPrivilegeReconcilerTest {
     }
 
     @Nested
+    class OwnerAsRoleTests {
+        @Test
+        @DisplayName("Should not change the default privileges of an owner on its own new objects, also on delete")
+        void keepDefaultPrivilegesOfOwner() {
+            // given
+            var clusterConnectionMain = given.one()
+                    .clusterConnection()
+                    .returnFirst();
+
+            var database = given.one()
+                    .database()
+                    .withClusterConnectionName(clusterConnectionMain.getMetadata().getName())
+                    .withReclaimPolicy(DELETE)
+                    .returnFirst();
+
+            var clusterConnectionDb = given.one()
+                    .clusterConnection()
+                    .withDatabase(database.getSpec().getName())
+                    .returnFirst();
+
+            var owner = given.one()
+                    .role()
+                    .withClusterConnectionName(clusterConnectionMain.getMetadata().getName())
+                    .returnFirst();
+
+            var reader = given.one()
+                    .role()
+                    .withClusterConnectionName(clusterConnectionMain.getMetadata().getName())
+                    .returnFirst();
+
+            var databaseName = database.getSpec().getName();
+            var ownerName = owner.getSpec().getName();
+
+            // The default privilege of another role makes PostgreSQL store the global row, with the owner's own entry
+            var readerDefaultPrivilege = given.one()
+                    .defaultPrivilege()
+                    .withClusterConnectionName(clusterConnectionDb.getMetadata().getName())
+                    .withDatabase(databaseName)
+                    .withOwner(ownerName)
+                    .withRole(reader.getSpec().getName())
+                    .withObjectType(SCHEMA)
+                    .withPrivileges(USAGE)
+                    .returnFirst();
+
+            assertThat(readerDefaultPrivilege.getStatus().getPhase()).isEqualTo(CRPhase.READY);
+            assertThat(ownerHasDefaultSchemaPrivilege(clusterConnectionDb, databaseName, ownerName, "CREATE")).isTrue();
+
+            // when
+            var ownerDefaultPrivilege = given.one()
+                    .defaultPrivilege()
+                    .withClusterConnectionName(clusterConnectionDb.getMetadata().getName())
+                    .withDatabase(databaseName)
+                    .withOwner(ownerName)
+                    .withRole(ownerName)
+                    .withObjectType(SCHEMA)
+                    .withPrivileges(USAGE)
+                    .returnFirst();
+
+            // then
+            assertThat(ownerDefaultPrivilege.getStatus().getPhase()).isEqualTo(CRPhase.READY);
+            assertThat(ownerDefaultPrivilege.getStatus().getMessage())
+                    .startsWith("The role is the owner, so the Operator does not manage its default privileges");
+            assertThat(ownerHasDefaultSchemaPrivilege(clusterConnectionDb, databaseName, ownerName, "CREATE")).isTrue();
+
+            // when
+            kubernetesClient.resources(DefaultPrivilege.class)
+                    .resource(ownerDefaultPrivilege)
+                    .withTimeout(5, TimeUnit.SECONDS)
+                    .delete();
+
+            // then
+            assertThat(ownerHasDefaultSchemaPrivilege(clusterConnectionDb, databaseName, ownerName, "USAGE")).isTrue();
+            assertThat(ownerHasDefaultSchemaPrivilege(clusterConnectionDb, databaseName, ownerName, "CREATE")).isTrue();
+
+            // cleanup
+            kubernetesClient.resources(DefaultPrivilege.class)
+                    .resource(readerDefaultPrivilege)
+                    .withTimeout(5, TimeUnit.SECONDS)
+                    .delete();
+        }
+
+        @Test
+        @DisplayName("Should reconcile to READY and delete without a ClusterConnection when the role is the owner")
+        void readyWithoutClusterConnectionWhenRoleIsOwner() {
+            // when
+            var defaultPrivilege = given.one()
+                    .defaultPrivilege()
+                    .withClusterConnectionName("does-not-exist")
+                    .withDatabase("does_not_exist")
+                    .withOwner("owner_role")
+                    .withRole("owner_role")
+                    .withObjectType(SCHEMA)
+                    .withPrivileges(USAGE)
+                    .returnFirst();
+
+            // then
+            assertThat(defaultPrivilege.getStatus().getPhase()).isEqualTo(CRPhase.READY);
+            assertThat(defaultPrivilege.getStatus().getMessage())
+                    .startsWith("The role is the owner, so the Operator does not manage its default privileges");
+
+            // when
+            kubernetesClient.resources(DefaultPrivilege.class)
+                    .resource(defaultPrivilege)
+                    .withTimeout(5, TimeUnit.SECONDS)
+                    .delete();
+
+            // then
+            assertThat(kubernetesClient.resources(DefaultPrivilege.class).resource(defaultPrivilege).get()).isNull();
+        }
+    }
+
+    @Nested
     class ExactNameTests {
         @Test
         @DisplayName("Should grant and revoke default privileges for the owner, role and schema with the exact names, not for their lower-case twins")
@@ -1237,6 +1349,37 @@ class DefaultPrivilegeReconcilerTest {
                             val(owner),
                             val(schema),
                             val(role)
+                    ),
+                    true
+            );
+        }
+    }
+
+    /// Whether the global default privileges of `owner` on new schemas give the owner itself the privilege, read from
+    /// `pg_default_acl` independent of [DefaultPrivilegeService].
+    private boolean ownerHasDefaultSchemaPrivilege(
+            ClusterConnection clusterConnection,
+            String databaseName,
+            String owner,
+            String privilege
+    ) {
+        try (var dsl = postgreSQLContextFactory.getDSLContext(clusterConnection, databaseName)) {
+            return Objects.equals(
+                    dsl.fetchValue(
+                            """
+                            select exists (
+                                select 1
+                                from pg_catalog.pg_default_acl d
+                                cross join pg_catalog.aclexplode(d.defaclacl) a
+                                where d.defaclrole = pg_catalog.quote_ident({0})::regrole
+                                  and d.defaclnamespace = 0
+                                  and d.defaclobjtype = 'n'
+                                  and a.grantee = d.defaclrole
+                                  and a.privilege_type = {1}
+                            )
+                            """,
+                            val(owner),
+                            val(privilege)
                     ),
                     true
             );

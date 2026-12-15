@@ -42,6 +42,12 @@ Supported privileges depend on the `objectType`:
 - `update`
 - `usage`
 
+### Owner as Role
+
+If `role` is the `owner`, the operator does not manage the default privileges of the owner on its own new objects.
+PostgreSQL gives an owner all privileges on its own new objects by default.
+The `DefaultPrivilege` goes to the READY status with a message, and it changes nothing, also on delete.
+
 ### ResourceRef (`clusterRef`)
 
 | Field       | Type     | Description                                                                                        | Required |

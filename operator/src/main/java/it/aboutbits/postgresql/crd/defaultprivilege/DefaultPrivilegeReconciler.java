@@ -51,14 +51,6 @@ public class DefaultPrivilegeReconciler
                 status.getPhase()
         );
 
-        var clusterRef = spec.getClusterRef();
-
-        var clusterConnectionOptional = getReferencedClusterConnection(
-                kubernetesClient,
-                resource,
-                clusterRef
-        );
-
         var objectType = spec.getObjectType();
         var grantPrivileges = Set.copyOf(spec.getPrivileges());
         var allowedPrivilegesForObjectType = objectType.privilegesSet();
@@ -82,6 +74,26 @@ public class DefaultPrivilegeReconciler
 
             return UpdateControl.patchStatus(resource);
         }
+
+        // The default privileges of an owner on its own new objects are not managed by a DefaultPrivilege.
+        // PostgreSQL stores them in the same row as the default privileges of the other roles.
+        if (isOwnerItself(spec)) {
+            status.updatePhase(CRPhase.READY)
+                    .setMessage("The role is the owner, so the Operator does not manage its default privileges on its own new objects [resource=%s/%s]".formatted(
+                            namespace,
+                            name
+                    ));
+
+            return UpdateControl.patchStatus(resource);
+        }
+
+        var clusterRef = spec.getClusterRef();
+
+        var clusterConnectionOptional = getReferencedClusterConnection(
+                kubernetesClient,
+                resource,
+                clusterRef
+        );
 
         if (clusterConnectionOptional.isEmpty()) {
             status.updatePhase(CRPhase.PENDING)
@@ -145,6 +157,11 @@ public class DefaultPrivilegeReconciler
 
             return DeleteControl.noFinalizerRemoval()
                     .rescheduleAfter(Duration.ofMillis(100));
+        }
+
+        // The owner's default privileges on its own new objects are not managed by a DefaultPrivilege, so the delete revokes none
+        if (isOwnerItself(spec)) {
+            return DeleteControl.defaultDelete();
         }
 
         var clusterRef = spec.getClusterRef();
@@ -299,5 +316,9 @@ public class DefaultPrivilegeReconciler
                 .setMessage(null);
 
         return UpdateControl.patchStatus(resource);
+    }
+
+    private static boolean isOwnerItself(DefaultPrivilegeSpec spec) {
+        return spec.getRole().equals(spec.getOwner());
     }
 }
