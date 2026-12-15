@@ -79,6 +79,20 @@ It never revokes them, also not on delete, and it does not grant them one by one
 The status message of the `Grant` names the owned objects.
 If `objects` is empty, the statement `grant ... on all ... in schema` for tables, sequences and routines also covers the owned objects.
 
+### Applied Privileges
+
+The operator reads the privileges again after each grant and revoke.
+When PostgreSQL did not apply a change, the `Grant` goes to the error status.
+When it did not apply a revoke, the delete of the `Grant` waits too.
+The error message lists these privileges, and the grantors of the privileges that stay.
+A `Grant` in the error status applies none of its grants and revokes, also not on the objects that pass.
+For example, a privilege that you remove from `privileges` stays on all objects until every object passes.
+The revokes cover every object of the `objectType` in the schema, not only the listed `objects`.
+So a privilege that another role granted on an unlisted object can also block the `Grant`.
+If `objects` is empty, the grants cover every object of the `objectType` in the schema too, such as the routines of an extension that another role installed.
+So one object that the admin cannot grant on blocks the `Grant`; list the `objects` to leave it out.
+See [Admin privileges](cluster-connection.md#admin-privileges) for the privileges that the admin role needs.
+
 ### ResourceRef (`clusterRef`)
 
 | Field       | Type     | Description                                                                                        | Required |

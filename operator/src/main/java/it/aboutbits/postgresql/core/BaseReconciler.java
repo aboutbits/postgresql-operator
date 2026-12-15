@@ -116,7 +116,8 @@ public abstract class BaseReconciler<CR extends CustomResource<?, S> & Named, S 
         return Optional.of(clusterConnection);
     }
 
-    /// Sets the phase to [CRPhase#ERROR] for a failure without an exception, and logs the message.
+    /// Sets the phase to [CRPhase#ERROR], and logs the message at warn without a stack trace, unlike [#handleError],
+    /// for an error that the user must fix.
     public void setErrorPhase(
             CR resource,
             S status,

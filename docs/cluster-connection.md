@@ -69,18 +69,40 @@ See [Using a file reference](#using-a-file-reference-adminsecretfileref) in the 
 
 The admin role does not need to be a superuser. This makes the operator usable with managed services such as AWS RDS, Amazon Aurora, Google Cloud SQL, or Azure Database for PostgreSQL, where no superuser is available.
 
-| Custom Resource                       | Required privilege of the admin role                                       |
-|---------------------------------------|----------------------------------------------------------------------------|
-| `ClusterConnection`                   | `LOGIN`                                                                    |
-| `Role`                                | `CREATEROLE`                                                               |
-| `Database`                            | `CREATEDB`, and `SET` on the `owner` role if the `Database` has an `owner` |
-| `Schema`, `Grant`, `DefaultPrivilege` | Ownership of, or the matching privileges on, the target objects            |
+| Custom Resource              | Required privilege of the admin role                                                                                      |
+|------------------------------|---------------------------------------------------------------------------------------------------------------------------|
+| `ClusterConnection`          | `LOGIN`                                                                                                                   |
+| `Role`                       | `CREATEROLE`                                                                                                              |
+| `Database`                   | `CREATEDB`, and `SET` on the `owner` role if the `Database` has an `owner`                                                |
+| `Schema`, `DefaultPrivilege` | Ownership of, or the matching privileges on, the target objects                                                           |
+| `Grant`                      | Ownership of the target objects, the granted privileges `WITH GRANT OPTION`, or `INHERIT` on their owner role (see below) |
 
 The `owner` of a `Database` is set with `ALTER DATABASE ... OWNER TO`. PostgreSQL requires that the admin can `SET ROLE` to the new owner.  
 On PostgreSQL 16 and later, the implicit membership that a `CREATEROLE` admin gets in the roles it creates does not include `SET`. Give the admin `SET` on the owner role in one of these ways:
 
 - `ALTER ROLE <admin> SET createrole_self_grant = 'set, inherit'` before the operator creates the owner role. This applies to new sessions of the admin only.
 - `GRANT <owner> TO <admin> WITH SET TRUE` for an owner role that already exists.
+
+A `Grant` on objects that the admin does not own needs more.
+PostgreSQL grants a privilege only as a role that holds it with the grant option: the owner of the object, or a role that got it `WITH GRANT OPTION`. A superuser and a role that inherits the owner's privileges act as the owner.
+A revoke removes only the grants of that role. A grant that another role made stays.
+To remove it, run the revoke as that role: run `SET ROLE <grantor>` as a superuser or as a member of that role, then the `REVOKE`.
+On PostgreSQL 16 and later, the membership needs `SET`, for example from `GRANT <grantor> TO <member> WITH SET TRUE`.
+
+Thus a non-superuser admin that does not hold the privileges with the grant option needs `INHERIT` on the owner role for every `Grant` on objects of another owner:
+
+- On PostgreSQL 16 and later, use `GRANT <owner> TO <admin> WITH INHERIT TRUE`.
+- On PostgreSQL 15, `GRANT <owner> TO <admin>` is enough when the admin role has `INHERIT`, which is the default.
+
+Without it, the result depends on the privileges of the admin on the object:
+
+- If the admin holds no privilege on the object, PostgreSQL fails with `permission denied`, and the `Grant` goes to the error status with this error.
+- If the admin holds a privilege without the grant option, PostgreSQL grants or revokes nothing and only warns.
+  This is the usual case for routines, types and databases, because every role holds the built-in privileges of `PUBLIC` on them, unless the owner revoked them.
+  The operator reads the privileges again, and the `Grant` goes to the error status with a list of the privileges that it could not grant or revoke, and with the grantors of the privileges that stay.
+
+In both cases, the `Grant` applies none of its grants and revokes.
+When PostgreSQL did not apply a revoke, a delete of the `Grant` waits too.
 
 The master user of the managed services above has `LOGIN`, `CREATEDB`, and `CREATEROLE`. See [Role](role.md#non-superuser-admins) for the limits that apply to a non-superuser admin.
 
