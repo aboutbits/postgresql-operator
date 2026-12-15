@@ -78,17 +78,29 @@ tasks.quarkusAppPartsBuild {
  * Quarkus Helm writes the CRDs to the `crds/` directory of the chart. Helm installs that directory only on the first
  * install and never upgrades it. These tasks copy the generated chart, move the CRDs to `files/crds/`, add the template
  * `templates/crds.yaml` that installs them, and package the chart. The tests and the release use this chart.
+ *
+ * `helmChartName` must match `quarkus.helm.name`, which is `quarkus.kubernetes.name` in `application.yml` by default,
+ * and `HELM_CHART_NAME` in `.github/workflows/release.yml`.
  */
 val helmChartName = "postgresql-operator"
 val helmChartOutputDir = layout.buildDirectory.dir("helm-chart")
 
-val helmChart by tasks.registering(Sync::class) {
+val helmChart = tasks.register<Sync>("helmChart") {
     description = "Copies the generated Helm chart and moves the CRDs from crds/ to files/crds/."
     group = "build"
 
     val generatedChartDir = layout.buildDirectory.dir("helm/kubernetes/$helmChartName")
 
     dependsOn(tasks.quarkusAppPartsBuild)
+
+    // Without this check, a different chart name makes Gradle copy from a missing directory without an error.
+    val generatedChartYaml = generatedChartDir.map { it.file("Chart.yaml") }
+    val missingChartMessage =
+        "No Helm chart at build/helm/kubernetes/$helmChartName: helmChartName must match quarkus.helm.name"
+
+    doFirst {
+        check(generatedChartYaml.get().asFile.isFile) { missingChartMessage }
+    }
 
     from(generatedChartDir) {
         exclude("crds/**")
@@ -100,7 +112,7 @@ val helmChart by tasks.registering(Sync::class) {
     into(helmChartOutputDir.map { it.dir(helmChartName) })
 }
 
-val helmChartPackage by tasks.registering(Tar::class) {
+val helmChartPackage = tasks.register<Tar>("helmChartPackage") {
     description = "Packages the Helm chart as a .tgz file, the same as helm package."
     group = "build"
 
