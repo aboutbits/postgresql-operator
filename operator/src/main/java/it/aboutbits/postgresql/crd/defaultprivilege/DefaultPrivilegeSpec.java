@@ -17,8 +17,12 @@ import java.util.List;
 @Getter
 @Setter
 @ValidationRule(
-        value = "self.objectType == 'schema' ? !has(self.schema) : (has(self.schema) && self.schema.trim().size() > 0)",
-        message = "The DefaultPrivilege schema must be not set if objectType is 'schema', for all other objectType's it is required."
+        value = "self.objectType != 'schema' || !has(self.schema)",
+        message = "The DefaultPrivilege schema must be not set if objectType is 'schema'."
+)
+@ValidationRule(
+        value = "has(self.schema) == has(oldSelf.schema)",
+        message = "The DefaultPrivilege schema is immutable. It cannot be added or removed, as this would change the default privileges from global to a schema or back."
 )
 @NullMarked
 public class DefaultPrivilegeSpec {
@@ -38,6 +42,7 @@ public class DefaultPrivilegeSpec {
     private String database = "";
 
     /// The name of the role to grant default privileges on.
+    /// The value `public` (lower-case) means the PostgreSQL pseudo-role `PUBLIC`, which means all roles.
     @Required
     @ValidationRule(
             value = "self == oldSelf",
@@ -59,9 +64,19 @@ public class DefaultPrivilegeSpec {
             value = "self.trim().size() > 0",
             message = "The DefaultPrivilege owner must not be empty."
     )
+    @ValidationRule(
+            value = "self != 'public'",
+            message = "The DefaultPrivilege owner cannot be public, as PUBLIC cannot own default privileges."
+    )
     private String owner = "";
 
-    /// The database schema to grant default privileges on for this role
+    /// The database schema to grant default privileges on for this role.
+    /// If not set, the default privileges are global: they apply to the new objects of the owner in all schemas.
+    /// A schema must not be set if objectType is `schema`.
+    ///
+    /// PostgreSQL adds the default privileges of a schema to the global default privileges.
+    /// Thus only a global default privilege can revoke a built-in default privilege,
+    /// for example `EXECUTE` on new routines or `USAGE` on new types for `public`.
     @io.fabric8.generator.annotation.Nullable
     @JsonInclude(JsonInclude.Include.NON_NULL)
     @ValidationRule(
@@ -105,11 +120,11 @@ public class DefaultPrivilegeSpec {
     /// - `execute`
     /// - `usage`
     /// - `maintain`
+    ///
+    /// An empty list means that the role has no default privileges in the scope of this DefaultPrivilege (its schema,
+    /// or global without a schema), so the Operator revokes all of them there.
+    /// With a schema, the global and built-in default privileges still apply.
     @Required
     @JsonFormat(with = JsonFormat.Feature.ACCEPT_CASE_INSENSITIVE_VALUES)
-    @ValidationRule(
-            value = "self.size() > 0",
-            message = "The DefaultPrivilege privileges must not be empty. The Operator currently does not support revoking all privileges from existing roles (e.g. public user) by specifying an empty array."
-    )
     private List<Privilege> privileges = new ArrayList<>();
 }

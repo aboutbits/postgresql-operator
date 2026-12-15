@@ -9,17 +9,21 @@ import org.jspecify.annotations.NullMarked;
 
 import java.util.Set;
 
+import static it.aboutbits.postgresql.core.SQLUtil.aclOfGrantee;
+import static it.aboutbits.postgresql.core.SQLUtil.isPublicRole;
 import static it.aboutbits.postgresql.core.SQLUtil.namespaceExists;
 import static it.aboutbits.postgresql.core.SQLUtil.namespaceOid;
 import static it.aboutbits.postgresql.core.SQLUtil.roleExists;
+import static it.aboutbits.postgresql.core.SQLUtil.roleName;
 import static it.aboutbits.postgresql.core.SQLUtil.roleOid;
 import static it.aboutbits.postgresql.core.infrastructure.persistence.Tables.ACLEXPLODE;
 import static it.aboutbits.postgresql.core.infrastructure.persistence.Tables.PG_DEFAULT_ACL;
-import static it.aboutbits.postgresql.crd.defaultprivilege.DefaultPrivilegeObjectType.SCHEMA;
+import static org.jooq.impl.DSL.field;
 import static org.jooq.impl.DSL.noCondition;
 import static org.jooq.impl.DSL.query;
 import static org.jooq.impl.DSL.quotedName;
 import static org.jooq.impl.DSL.role;
+import static org.jooq.impl.DSL.select;
 import static org.jooq.impl.DSL.selectOne;
 import static org.jooq.impl.DSL.sql;
 
@@ -27,6 +31,7 @@ import static org.jooq.impl.DSL.sql;
 @NullMarked
 public class DefaultPrivilegeService {
     /// Whether the `owner`, the `role` and, when set, the `schema` exist, found by their exact names.
+    /// The role `public` always exists, the owner `public` never.
     public boolean ownerRoleAndSchemaExist(
             DSLContext tx,
             DefaultPrivilegeSpec spec
@@ -39,13 +44,13 @@ public class DefaultPrivilegeService {
          * select exists (
          *   select 1
          *   where to_regrole(quote_ident('<owner_name>')) is not null
-         *     and to_regrole(quote_ident('<role_name>')) is not null
+         *     and to_regrole(quote_ident('<role_name>')) is not null -- Only if the role is not public, which is no real role
          *     and to_regnamespace(quote_ident('<schema_name>')) is not null -- Only if the schema is set
          * )
          */
         return tx.fetchExists(selectOne().where(
                 roleExists(owner),
-                roleExists(role),
+                isPublicRole(role) ? noCondition() : roleExists(role),
                 schema == null ? noCondition() : namespaceExists(schema)
         ));
     }
@@ -64,38 +69,49 @@ public class DefaultPrivilegeService {
         var schema = spec.getSchema();
 
         var objectType = spec.getObjectType();
+        // The CRD refuses the owner `public`, which `roleOid` turns into 0, the OID of `PUBLIC`
+        var ownerOid = roleOid(owner);
 
         /*
-         * select
-         *   --d.defaclnamespace::regnamespace, -- Only for debugging
-         *   a.privilege_type
-         * from pg_catalog.pg_default_acl d
-         * cross join aclexplode(d.defaclacl) a
-         * where
-         *   -- One of the following conditions
-         *   --d.defaclobjtype = 'n' -- For schema
-         *   --d.defaclobjtype = 'r' -- For table/view
-         *   --d.defaclobjtype = 'S' -- For sequence
-         *   --d.defaclobjtype = 'f' -- For routine
-         *   --d.defaclobjtype = 'T' -- For type
-         *   --and d.defaclnamespace = quote_ident('<schema_name>')::regnamespace -- Only if d.defaclobjtype is not 'n' (schema)
-         *   and a.grantee = quote_ident('<role_name>')::regrole
+         * select a.privilege_type
+         * from aclexplode(
+         *   coalesce( -- only for public without a schema; else only the select below
+         *     (
+         *       select d.defaclacl
+         *       from pg_catalog.pg_default_acl d
+         *       where
+         *         d.defaclrole = quote_ident('<owner_name>')::regrole
+         *         and d.defaclobjtype = '<object_type_char>' -- n, r, S, f or T
+         *         and d.defaclnamespace = quote_ident('<schema_name>')::regnamespace -- 0 if the schema is not set (global)
+         *     ),
+         *     acldefault('<acl_default_object_type_char>', quote_ident('<owner_name>')::regrole) -- n, r, s, f or T
+         *   )
+         * ) a
+         * where a.grantee = quote_ident('<role_name>')::regrole -- 0 for public
          */
-        var currentObjectPrivileges = tx
-                .select(ACLEXPLODE.PRIVILEGE_TYPE)
+        var entryAcl = field(select(PG_DEFAULT_ACL.DEFACLACL)
                 .from(PG_DEFAULT_ACL)
-                .crossJoin(Routines.aclexplode(PG_DEFAULT_ACL.DEFACLACL))
                 .where(
-                        PG_DEFAULT_ACL.DEFACLROLE.eq(roleOid(owner)),
+                        PG_DEFAULT_ACL.DEFACLROLE.eq(ownerOid),
                         PG_DEFAULT_ACL.DEFACLOBJTYPE.eq(objectType.objectTypeChar()),
-                        objectType == SCHEMA
-                                ? noCondition()
-                                : PG_DEFAULT_ACL.DEFACLNAMESPACE.eq(namespaceOid(schema)),
-                        ACLEXPLODE.GRANTEE.eq(roleOid(role))
-                )
+                        schema == null
+                                ? PG_DEFAULT_ACL.DEFACLNAMESPACE.eq(0L)
+                                : PG_DEFAULT_ACL.DEFACLNAMESPACE.eq(namespaceOid(schema))
+                ));
+
+        // Without a global entry, the built-in default privileges apply, and a global entry replaces them.
+        // An entry of a schema only adds to the global default privileges, so it has no built-in fallback.
+        var acl = schema == null
+                ? aclOfGrantee(entryAcl, objectType.aclDefaultObjectTypeChar(), ownerOid, role)
+                : entryAcl;
+
+        var currentPrivileges = tx
+                .select(ACLEXPLODE.PRIVILEGE_TYPE)
+                .from(Routines.aclexplode(acl))
+                .where(ACLEXPLODE.GRANTEE.eq(roleOid(role)))
                 .fetch(r -> r.get(ACLEXPLODE.PRIVILEGE_TYPE, Privilege.class));
 
-        return Set.copyOf(currentObjectPrivileges);
+        return Set.copyOf(currentPrivileges);
     }
 
     public void grant(
@@ -104,9 +120,9 @@ public class DefaultPrivilegeService {
             Set<Privilege> privilegesToGrant
     ) {
         var owner = role(spec.getOwner());
-        var role = role(spec.getRole());
+        var role = roleName(spec.getRole());
         var objectType = spec.getObjectType();
-        var schema = quotedName(spec.getSchema());
+        var schema = spec.getSchema();
 
         var privileges = privilegesToGrant.stream()
                 .map(Privilege::privilege)
@@ -115,7 +131,7 @@ public class DefaultPrivilegeService {
         var statement = query(
                 "alter default privileges for role {0}{1} grant {2} on {3}s to {4}",
                 owner,
-                sql(objectType == SCHEMA ? "" : " in schema {0}", schema),
+                schema == null ? sql("") : sql(" in schema {0}", quotedName(schema)),
                 SQLUtil.concatenateQueryPartsWithComma(privileges),
                 objectType.objectType(),
                 role
@@ -130,9 +146,9 @@ public class DefaultPrivilegeService {
             Set<Privilege> privilegesToRevoke
     ) {
         var owner = role(spec.getOwner());
-        var role = role(spec.getRole());
+        var role = roleName(spec.getRole());
         var objectType = spec.getObjectType();
-        var schema = quotedName(spec.getSchema());
+        var schema = spec.getSchema();
 
         var privileges = privilegesToRevoke.stream()
                 .map(Privilege::privilege)
@@ -141,7 +157,7 @@ public class DefaultPrivilegeService {
         var statement = query(
                 "alter default privileges for role {0}{1} revoke {2} on {3}s from {4}",
                 owner,
-                sql(objectType == SCHEMA ? "" : " in schema {0}", schema),
+                schema == null ? sql("") : sql(" in schema {0}", quotedName(schema)),
                 SQLUtil.concatenateQueryPartsWithComma(privileges),
                 objectType.objectType(),
                 role

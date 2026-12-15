@@ -9,6 +9,7 @@ import org.jooq.DSLContext;
 import org.jooq.DataType;
 import org.jooq.Field;
 import org.jooq.QueryPart;
+import org.jooq.Table;
 import org.jooq.impl.SQLDataType;
 import org.jspecify.annotations.NullMarked;
 import org.jspecify.annotations.Nullable;
@@ -22,25 +23,30 @@ import java.util.Objects;
 import java.util.Set;
 import java.util.stream.Collectors;
 
+import static it.aboutbits.postgresql.core.SQLUtil.PUBLIC_ROLE;
+import static it.aboutbits.postgresql.core.SQLUtil.aclOfGrantee;
+import static it.aboutbits.postgresql.core.SQLUtil.isPublicRole;
 import static it.aboutbits.postgresql.core.SQLUtil.namespaceExists;
 import static it.aboutbits.postgresql.core.SQLUtil.namespaceOid;
 import static it.aboutbits.postgresql.core.SQLUtil.roleExists;
+import static it.aboutbits.postgresql.core.SQLUtil.roleName;
 import static it.aboutbits.postgresql.core.SQLUtil.roleOid;
 import static it.aboutbits.postgresql.core.infrastructure.persistence.Tables.ACLEXPLODE;
 import static it.aboutbits.postgresql.core.infrastructure.persistence.Tables.PG_CLASS;
 import static it.aboutbits.postgresql.core.infrastructure.persistence.Tables.PG_DATABASE;
+import static it.aboutbits.postgresql.core.infrastructure.persistence.Tables.PG_INIT_PRIVS;
 import static it.aboutbits.postgresql.core.infrastructure.persistence.Tables.PG_NAMESPACE;
 import static it.aboutbits.postgresql.core.infrastructure.persistence.Tables.PG_PROC;
 import static it.aboutbits.postgresql.core.infrastructure.persistence.Tables.PG_TYPE;
 import static it.aboutbits.postgresql.crd.grant.GrantObjectType.ROUTINE;
 import static org.jooq.impl.DSL.field;
+import static org.jooq.impl.DSL.inline;
 import static org.jooq.impl.DSL.noCondition;
 import static org.jooq.impl.DSL.notExists;
 import static org.jooq.impl.DSL.one;
 import static org.jooq.impl.DSL.or;
 import static org.jooq.impl.DSL.query;
 import static org.jooq.impl.DSL.quotedName;
-import static org.jooq.impl.DSL.role;
 import static org.jooq.impl.DSL.select;
 import static org.jooq.impl.DSL.selectOne;
 import static org.jooq.impl.DSL.table;
@@ -100,7 +106,7 @@ public class GrantService {
     private record CurrentPrivilege(String object, Privilege privilege, String grantor) {
     }
 
-    /// Whether the `role` and, when set, the `schema` exist, found by their exact names.
+    /// Whether the `role` and, when set, the `schema` exist, found by their exact names. The role `public` always exists.
     public boolean roleAndSchemaExist(
             DSLContext tx,
             GrantSpec spec
@@ -111,12 +117,13 @@ public class GrantService {
         /*
          * select exists (
          *   select 1
-         *   where to_regrole(quote_ident('<role_name>')) is not null
+         *   where true
+         *     and to_regrole(quote_ident('<role_name>')) is not null -- Only if the role is not public, which is no real role
          *     and to_regnamespace(quote_ident('<schema_name>')) is not null -- Only if the schema is set
          * )
          */
         return tx.fetchExists(selectOne().where(
-                roleExists(role),
+                isPublicRole(role) ? noCondition() : roleExists(role),
                 schema == null ? noCondition() : namespaceExists(schema)
         ));
     }
@@ -159,6 +166,100 @@ public class GrantService {
                 ));
     }
 
+    /// The initial privileges of `PUBLIC` on the objects of the `objectType` in the scope of the spec, as `pg_init_privs`
+    /// records them, for example `USAGE` on the schema `public`. Databases have no initial privileges.
+    ///
+    /// @return a map with the same keys as [#determineCurrentObjectPrivileges]
+    public Map<String, Set<Privilege>> determineInitialPublicPrivileges(
+            DSLContext tx,
+            GrantSpec spec
+    ) {
+        var schema = spec.getSchema();
+
+        return switch (spec.getObjectType()) {
+            case DATABASE -> Map.of();
+            case SCHEMA -> fetchInitialPublicPrivileges(
+                    tx,
+                    PG_NAMESPACE,
+                    PG_NAMESPACE.OID,
+                    PG_NAMESPACE.NSPNAME,
+                    PG_NAMESPACE.NSPNAME.eq(schema)
+            );
+            case TABLE, SEQUENCE -> fetchInitialPublicPrivileges(
+                    tx,
+                    PG_CLASS,
+                    PG_CLASS.OID,
+                    PG_CLASS.RELNAME,
+                    PG_CLASS.RELNAMESPACE.eq(namespaceOid(schema))
+            );
+            case ROUTINE -> fetchInitialPublicPrivileges(
+                    tx,
+                    PG_PROC,
+                    PG_PROC.OID,
+                    ROUTINE_KEY,
+                    PG_PROC.PRONAMESPACE.eq(namespaceOid(schema))
+            );
+            case TYPE -> fetchInitialPublicPrivileges(
+                    tx,
+                    PG_TYPE,
+                    PG_TYPE.OID,
+                    PG_TYPE.TYPNAME,
+                    PG_TYPE.TYPNAMESPACE.eq(namespaceOid(schema))
+            );
+        };
+    }
+
+    private static Map<String, Set<Privilege>> fetchInitialPublicPrivileges(
+            DSLContext tx,
+            Table<?> catalog,
+            Field<Long> objectOid,
+            Field<String> objectKey,
+            Condition scope
+    ) {
+        /*
+         * select
+         *   n.nspname, -- the key of the object, as in fetchCurrentPrivileges
+         *   a.privilege_type
+         * from pg_catalog.pg_namespace n -- the catalog of the objectType
+         * join pg_catalog.pg_init_privs i
+         *   on i.objoid = n.oid
+         *   and i.classoid = 'pg_catalog.pg_namespace'::regclass
+         *   and i.objsubid = 0
+         * cross join aclexplode(i.initprivs) a
+         * where
+         *   n.nspname = '<schema_name>' -- the scope of the objectType
+         *   and a.grantee = 0 -- public
+         */
+        return tx
+                .select(
+                        objectKey,
+                        ACLEXPLODE.PRIVILEGE_TYPE
+                )
+                .from(catalog)
+                .join(PG_INIT_PRIVS).on(
+                        PG_INIT_PRIVS.OBJOID.eq(objectOid),
+                        PG_INIT_PRIVS.CLASSOID.eq(field(
+                                // language=SQL
+                                "{0}::regclass",
+                                OID_DATA_TYPE,
+                                inline(catalog.getQualifiedName().unquotedName().toString())
+                        )),
+                        PG_INIT_PRIVS.OBJSUBID.eq(0)
+                )
+                .crossJoin(Routines.aclexplode(PG_INIT_PRIVS.INITPRIVS))
+                .where(
+                        scope,
+                        ACLEXPLODE.GRANTEE.eq(roleOid(PUBLIC_ROLE))
+                )
+                .collect(Collectors.groupingBy(
+                        r -> r.get(objectKey),
+                        Collectors.mapping(
+                                r -> r.get(ACLEXPLODE.PRIVILEGE_TYPE, Privilege.class),
+                                Collectors.toUnmodifiableSet()
+                        )
+                ));
+    }
+
     private static List<CurrentPrivilege> fetchCurrentPrivileges(
             DSLContext tx,
             GrantSpec spec
@@ -176,10 +277,10 @@ public class GrantService {
              *   a.privilege_type,
              *   quote_ident(pg_get_userbyid(a.grantor))
              * from pg_catalog.pg_database d
-             * cross join aclexplode(d.datacl) a
+             * cross join aclexplode(d.datacl) a -- for public: aclexplode(coalesce(d.datacl, acldefault('d', d.datdba)))
              * where
              *   d.datname = '<database_name>'
-             *   and a.grantee = quote_ident('<role_name>')::regrole
+             *   and a.grantee = quote_ident('<role_name>')::regrole -- 0 for public
              *   and a.grantee <> d.datdba
              */
             case DATABASE -> tx
@@ -189,7 +290,7 @@ public class GrantService {
                             GRANTOR_NAME
                     )
                     .from(PG_DATABASE)
-                    .crossJoin(Routines.aclexplode(PG_DATABASE.DATACL))
+                    .crossJoin(Routines.aclexplode(aclOfGrantee(PG_DATABASE.DATACL, "d", PG_DATABASE.DATDBA, role)))
                     .where(
                             PG_DATABASE.DATNAME.eq(database),
                             ACLEXPLODE.GRANTEE.eq(roleOid(role)),
@@ -207,10 +308,10 @@ public class GrantService {
              *   a.privilege_type,
              *   quote_ident(pg_get_userbyid(a.grantor))
              * from pg_catalog.pg_namespace s
-             * cross join aclexplode(s.nspacl) a
+             * cross join aclexplode(s.nspacl) a -- for public: aclexplode(coalesce(s.nspacl, acldefault('n', s.nspowner)))
              * where
              *   s.nspname = '<schema_name>'
-             *   and a.grantee = quote_ident('<role_name>')::regrole
+             *   and a.grantee = quote_ident('<role_name>')::regrole -- 0 for public
              *   and a.grantee <> s.nspowner
              */
             case SCHEMA -> tx
@@ -220,7 +321,7 @@ public class GrantService {
                             GRANTOR_NAME
                     )
                     .from(PG_NAMESPACE)
-                    .crossJoin(Routines.aclexplode(PG_NAMESPACE.NSPACL))
+                    .crossJoin(Routines.aclexplode(aclOfGrantee(PG_NAMESPACE.NSPACL, "n", PG_NAMESPACE.NSPOWNER, role)))
                     .where(
                             PG_NAMESPACE.NSPNAME.eq(schema),
                             ACLEXPLODE.GRANTEE.eq(roleOid(role)),
@@ -239,11 +340,11 @@ public class GrantService {
              *   a.privilege_type,
              *   quote_ident(pg_get_userbyid(a.grantor))
              * from pg_catalog.pg_class c
-             * cross join aclexplode(c.relacl) a
+             * cross join aclexplode(c.relacl) a -- for public: aclexplode(coalesce(c.relacl, acldefault('r', c.relowner)))
              * where
              *   c.relnamespace = quote_ident('<schema_name>')::regnamespace
              *   and c.relkind in ('r', 'p', 'v', 'm', 'f')
-             *   and a.grantee = quote_ident('<role_name>')::regrole
+             *   and a.grantee = quote_ident('<role_name>')::regrole -- 0 for public
              *   and a.grantee <> c.relowner
              */
             case TABLE -> tx
@@ -253,7 +354,7 @@ public class GrantService {
                             GRANTOR_NAME
                     )
                     .from(PG_CLASS)
-                    .crossJoin(Routines.aclexplode(PG_CLASS.RELACL))
+                    .crossJoin(Routines.aclexplode(aclOfGrantee(PG_CLASS.RELACL, "r", PG_CLASS.RELOWNER, role)))
                     .where(
                             PG_CLASS.RELNAMESPACE.eq(namespaceOid(schema)),
                             // See https://www.postgresql.org/docs/current/catalog-pg-class.html#CATALOG-PG-CLASS
@@ -279,11 +380,11 @@ public class GrantService {
              *   a.privilege_type,
              *   quote_ident(pg_get_userbyid(a.grantor))
              * from pg_catalog.pg_class c
-             * cross join aclexplode(c.relacl) a
+             * cross join aclexplode(c.relacl) a -- for public: aclexplode(coalesce(c.relacl, acldefault('s', c.relowner)))
              * where
              *   c.relnamespace = quote_ident('<schema_name>')::regnamespace
              *   and c.relkind = 'S'
-             *   and a.grantee = quote_ident('<role_name>')::regrole
+             *   and a.grantee = quote_ident('<role_name>')::regrole -- 0 for public
              *   and a.grantee <> c.relowner
              */
             case SEQUENCE -> tx
@@ -293,7 +394,7 @@ public class GrantService {
                             GRANTOR_NAME
                     )
                     .from(PG_CLASS)
-                    .crossJoin(Routines.aclexplode(PG_CLASS.RELACL))
+                    .crossJoin(Routines.aclexplode(aclOfGrantee(PG_CLASS.RELACL, "s", PG_CLASS.RELOWNER, role)))
                     .where(
                             PG_CLASS.RELNAMESPACE.eq(namespaceOid(schema)),
                             // See https://www.postgresql.org/docs/current/catalog-pg-class.html#CATALOG-PG-CLASS
@@ -315,10 +416,10 @@ public class GrantService {
              *   a.privilege_type,
              *   quote_ident(pg_get_userbyid(a.grantor))
              * from pg_catalog.pg_proc p
-             * cross join aclexplode(p.proacl) a
+             * cross join aclexplode(p.proacl) a -- for public: aclexplode(coalesce(p.proacl, acldefault('f', p.proowner)))
              * where
              *   p.pronamespace = quote_ident('<schema_name>')::regnamespace
-             *   and a.grantee = quote_ident('<role_name>')::regrole
+             *   and a.grantee = quote_ident('<role_name>')::regrole -- 0 for public
              *   and a.grantee <> p.proowner
              */
             case ROUTINE -> tx
@@ -328,7 +429,7 @@ public class GrantService {
                             GRANTOR_NAME
                     )
                     .from(PG_PROC)
-                    .crossJoin(Routines.aclexplode(PG_PROC.PROACL))
+                    .crossJoin(Routines.aclexplode(aclOfGrantee(PG_PROC.PROACL, "f", PG_PROC.PROOWNER, role)))
                     .where(
                             PG_PROC.PRONAMESPACE.eq(namespaceOid(schema)),
                             ACLEXPLODE.GRANTEE.eq(roleOid(role)),
@@ -346,7 +447,7 @@ public class GrantService {
              *   a.privilege_type,
              *   quote_ident(pg_get_userbyid(a.grantor))
              * from pg_catalog.pg_type t
-             * cross join aclexplode(t.typacl) a
+             * cross join aclexplode(t.typacl) a -- for public: aclexplode(coalesce(t.typacl, acldefault('T', t.typowner)))
              * where
              *   t.typnamespace = quote_ident('<schema_name>')::regnamespace
              *   and t.typtype in ('b', 'c', 'd', 'e', 'r')
@@ -357,7 +458,7 @@ public class GrantService {
              *     from pg_catalog.pg_type e
              *     where e.typarray = t.oid
              *   )
-             *   and a.grantee = quote_ident('<role_name>')::regrole
+             *   and a.grantee = quote_ident('<role_name>')::regrole -- 0 for public
              *   and a.grantee <> t.typowner
              */
             case TYPE -> tx
@@ -367,7 +468,7 @@ public class GrantService {
                             GRANTOR_NAME
                     )
                     .from(PG_TYPE)
-                    .crossJoin(Routines.aclexplode(PG_TYPE.TYPACL))
+                    .crossJoin(Routines.aclexplode(aclOfGrantee(PG_TYPE.TYPACL, "T", PG_TYPE.TYPOWNER, role)))
                     .where(
                             PG_TYPE.TYPNAMESPACE.eq(namespaceOid(schema)),
                             isManagedType(),
@@ -422,7 +523,7 @@ public class GrantService {
         switch (objectType) {
             case DATABASE -> {
                 /*
-                 * select (d.datdba = quote_ident('<role_name>')::regrole) is_owner
+                 * select (d.datdba = quote_ident('<role_name>')::regrole) is_owner -- 0 for public
                  * from pg_catalog.pg_database d
                  * where
                  *   d.datname = '<database_name>'
@@ -439,7 +540,7 @@ public class GrantService {
             }
             case SCHEMA -> {
                 /*
-                 * select (s.nspowner = quote_ident('<role_name>')::regrole) is_owner
+                 * select (s.nspowner = quote_ident('<role_name>')::regrole) is_owner -- 0 for public
                  * from pg_catalog.pg_namespace s
                  * where
                  *   s.nspname = '<schema_name>'
@@ -460,7 +561,7 @@ public class GrantService {
                  *
                  * select
                  *   c.relname,
-                 *   (c.relowner = quote_ident('<role_name>')::regrole) is_owner
+                 *   (c.relowner = quote_ident('<role_name>')::regrole) is_owner -- 0 for public
                  * from pg_catalog.pg_class c
                  * where
                  *   c.relnamespace = quote_ident('<schema_name>')::regnamespace
@@ -506,7 +607,7 @@ public class GrantService {
                  *
                  * select
                  *   c.relname,
-                 *   (c.relowner = quote_ident('<role_name>')::regrole) is_owner
+                 *   (c.relowner = quote_ident('<role_name>')::regrole) is_owner -- 0 for public
                  * from pg_catalog.pg_class c
                  * where
                  *   c.relnamespace = quote_ident('<schema_name>')::regnamespace
@@ -549,7 +650,7 @@ public class GrantService {
                      *
                      * select
                      *   p.pronamespace::regnamespace::text || '.' || quote_ident(p.proname) || '(' || oidvectortypes(p.proargtypes) || ')',
-                     *   (p.proowner = quote_ident('<role_name>')::regrole) is_owner
+                     *   (p.proowner = quote_ident('<role_name>')::regrole) is_owner -- 0 for public
                      * from pg_catalog.pg_proc p
                      * where
                      *   p.pronamespace = quote_ident('<schema_name>')::regnamespace
@@ -576,7 +677,7 @@ public class GrantService {
                  *
                  * select
                  *   t.typname,
-                 *   (t.typowner = quote_ident('<role_name>')::regrole) is_owner
+                 *   (t.typowner = quote_ident('<role_name>')::regrole) is_owner -- 0 for public
                  * from pg_catalog.pg_type t
                  * where
                  *   t.typnamespace = quote_ident('<schema_name>')::regnamespace
@@ -681,7 +782,7 @@ public class GrantService {
          * select
          *   e.entry,
          *   p.pronamespace::regnamespace::text || '.' || quote_ident(p.proname) || '(' || oidvectortypes(p.proargtypes) || ')',
-         *   (p.proowner = quote_ident('<role_name>')::regrole) is_owner
+         *   (p.proowner = quote_ident('<role_name>')::regrole) is_owner -- 0 for public
          * from (
          *   values
          *     ('<routine_name>', null), -- For an entry without an argument list
@@ -742,7 +843,7 @@ public class GrantService {
         /*
          * select
          *   p.pronamespace::regnamespace::text || '.' || quote_ident(p.proname) || '(' || oidvectortypes(p.proargtypes) || ')',
-         *   (p.proowner = quote_ident('<role_name>')::regrole) is_owner
+         *   (p.proowner = quote_ident('<role_name>')::regrole) is_owner -- 0 for public
          * from pg_catalog.pg_proc p
          * where
          *   p.pronamespace = quote_ident('<schema_name>')::regnamespace
@@ -797,7 +898,7 @@ public class GrantService {
             Set<Privilege> privilegesToGrant
     ) {
         var schema = spec.getSchema();
-        var role = role(spec.getRole());
+        var role = roleName(spec.getRole());
         var objectType = spec.getObjectType();
 
         var qualifiedObject = statementObject(tx, objectType, schema, object);
@@ -827,7 +928,7 @@ public class GrantService {
             Set<Privilege> privilegesToGrant
     ) {
         var schema = quotedName(spec.getSchema());
-        var role = role(spec.getRole());
+        var role = roleName(spec.getRole());
         var objectType = spec.getObjectType();
 
         // grant <privileges> on all <objectType>s in schema <schema> to <role>;
@@ -860,7 +961,7 @@ public class GrantService {
             Set<Privilege> privilegesToRevoke
     ) {
         var schema = spec.getSchema();
-        var role = role(spec.getRole());
+        var role = roleName(spec.getRole());
         var objectType = spec.getObjectType();
 
         var qualifiedObject = statementObject(tx, objectType, schema, object);

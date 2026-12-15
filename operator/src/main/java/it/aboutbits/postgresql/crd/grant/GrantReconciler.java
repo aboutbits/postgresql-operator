@@ -29,6 +29,8 @@ import java.util.Set;
 import java.util.function.Function;
 import java.util.stream.Collectors;
 
+import static it.aboutbits.postgresql.core.SQLUtil.isPublicRole;
+
 @Slf4j
 @RequiredArgsConstructor
 @NullMarked
@@ -203,10 +205,20 @@ public class GrantReconciler
                 }
 
                 var currentObjectPrivileges = grantService.determineCurrentObjectPrivileges(tx, spec);
+                var initialPublicPrivileges = determineInitialPublicPrivileges(tx, spec);
+                var revokedPrivileges = HashMap.<String, Set<Privilege>>newHashMap(currentObjectPrivileges.size());
 
                 for (var objectPrivileges : currentObjectPrivileges.entrySet()) {
                     var object = objectPrivileges.getKey();
-                    var privileges = objectPrivileges.getValue();
+                    var privileges = revocablePrivileges(
+                            spec,
+                            objectPrivileges.getValue(),
+                            initialPublicPrivileges.getOrDefault(object, Set.of())
+                    );
+
+                    if (privileges.isEmpty()) {
+                        continue;
+                    }
 
                     grantService.revoke(
                             tx,
@@ -214,9 +226,10 @@ public class GrantReconciler
                             object,
                             privileges
                     );
+                    revokedPrivileges.put(object, privileges);
                 }
 
-                assertPrivilegesApplied(tx, resource, Map.of(), currentObjectPrivileges);
+                assertPrivilegesApplied(tx, resource, Map.of(), revokedPrivileges);
             });
 
             return DeleteControl.defaultDelete();
@@ -252,6 +265,38 @@ public class GrantReconciler
             return DeleteControl.noFinalizerRemoval()
                     .rescheduleAfter(Duration.ofSeconds(60));
         }
+    }
+
+    /// The privileges that the operator revokes on its own initiative: on an object that the spec does not list, and
+    /// on delete. For `public`, these are the current privileges without the built-in privileges of `PUBLIC` and
+    /// without its initial privileges on the object, which the operator never revokes on its own. On a listed object,
+    /// the operator sets exactly the listed privileges.
+    private static Set<Privilege> revocablePrivileges(
+            GrantSpec spec,
+            Set<Privilege> currentPrivileges,
+            Set<Privilege> initialPublicPrivileges
+    ) {
+        if (!isPublicRole(spec.getRole())) {
+            return currentPrivileges;
+        }
+
+        var builtInPrivileges = spec.getObjectType().builtInPublicPrivileges();
+
+        return currentPrivileges.stream()
+                .filter(privilege -> !builtInPrivileges.contains(privilege) && !initialPublicPrivileges.contains(privilege))
+                .collect(Collectors.toUnmodifiableSet());
+    }
+
+    /// The initial privileges of `PUBLIC` per object, read only for the role `public`, see [#revocablePrivileges].
+    private Map<String, Set<Privilege>> determineInitialPublicPrivileges(
+            DSLContext tx,
+            GrantSpec spec
+    ) {
+        if (!isPublicRole(spec.getRole())) {
+            return Map.of();
+        }
+
+        return grantService.determineInitialPublicPrivileges(tx, spec);
     }
 
     /// Fails when PostgreSQL did not apply a grant or a revoke, so that the transaction rolls back all statements of
@@ -448,6 +493,7 @@ public class GrantReconciler
         }
 
         var currentObjectPrivileges = grantService.determineCurrentObjectPrivileges(tx, spec);
+        var initialPublicPrivileges = determineInitialPublicPrivileges(tx, spec);
         var ownershipMap = grantService.determineObjectExistenceAndOwnership(tx, spec, resolvedRoutines);
 
         // Classify objects in a single pass
@@ -525,7 +571,7 @@ public class GrantReconciler
         }
 
         // 2. Bulk grant ("ALL" mode only)
-        if (isAllMode) {
+        if (isAllMode && !expectedPrivileges.isEmpty()) {
             var executed = grantService.grantOnAll(
                     tx,
                     spec,
@@ -560,7 +606,12 @@ public class GrantReconciler
                 continue;
             }
 
-            var privilegesToRevoke = entry.getValue();
+            // For public, the built-in and the initial privileges of PUBLIC on an unlisted object stay
+            var privilegesToRevoke = revocablePrivileges(
+                    spec,
+                    entry.getValue(),
+                    initialPublicPrivileges.getOrDefault(object, Set.of())
+            );
             if (!privilegesToRevoke.isEmpty()) {
                 grantService.revoke(
                         tx,

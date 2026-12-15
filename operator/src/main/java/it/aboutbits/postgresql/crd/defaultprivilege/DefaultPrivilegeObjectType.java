@@ -95,6 +95,24 @@ public enum DefaultPrivilegeObjectType {
         return name().toLowerCase(Locale.ROOT);
     }
 
+    /// The object type for `acldefault`. For a sequence it is `s`: `pg_default_acl` and [#objectTypeChar] use `S`, but
+    /// `acldefault` reads `S` as a foreign server.
+    public String aclDefaultObjectTypeChar() {
+        return this == SEQUENCE ? "s" : objectTypeChar;
+    }
+
+    /// The global default privileges that PostgreSQL gives `PUBLIC` on new objects of this objectType without a global
+    /// entry, as `acldefault` gives them.
+    ///
+    /// [PostgreSQL: Documentation: Summary of Access Privileges](https://www.postgresql.org/docs/18/ddl-priv.html#PRIVILEGES-SUMMARY-TABLE)
+    public Set<Privilege> builtInPublicPrivileges() {
+        return switch (this) {
+            case ROUTINE -> Set.of(EXECUTE);
+            case TYPE -> Set.of(USAGE);
+            case SCHEMA, TABLE, SEQUENCE -> Set.of();
+        };
+    }
+
     public Keyword objectType() {
         return keyword(
                 name().toLowerCase(Locale.ROOT)

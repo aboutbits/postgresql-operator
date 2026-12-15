@@ -11,13 +11,29 @@ import java.util.List;
 
 import static org.jooq.impl.DSL.condition;
 import static org.jooq.impl.DSL.field;
+import static org.jooq.impl.DSL.inline;
+import static org.jooq.impl.DSL.keyword;
+import static org.jooq.impl.DSL.role;
 import static org.jooq.impl.DSL.sql;
 import static org.jooq.impl.DSL.val;
 
 @NullMarked
 public final class SQLUtil {
-    /// The OID of a role, found by its exact name.
+    /// The role name for the PostgreSQL pseudo-role `PUBLIC`, which means all roles.
+    /// PostgreSQL does not allow a real role with this name.
+    public static final String PUBLIC_ROLE = "public";
+
+    public static boolean isPublicRole(String role) {
+        return role.equals(PUBLIC_ROLE);
+    }
+
+    /// The OID of a role, found by its exact name, to compare with the grantee of an ACL entry or with the owner of an
+    /// object. The role `public` gives `0`, the OID of `PUBLIC` in an ACL.
     public static Field<Long> roleOid(String role) {
+        if (isPublicRole(role)) {
+            return inline(0L);
+        }
+
         return field(
                 // language=SQL
                 "pg_catalog.quote_ident({0})::regrole",
@@ -52,6 +68,45 @@ public final class SQLUtil {
                 // language=SQL
                 "pg_catalog.to_regnamespace(pg_catalog.quote_ident({0})) is not null",
                 val(schema)
+        );
+    }
+
+    /// The role for a grant or revoke statement: the keyword `public` or the quoted role name.
+    public static QueryPart roleName(String role) {
+        if (isPublicRole(role)) {
+            return keyword(PUBLIC_ROLE);
+        }
+
+        return role(role);
+    }
+
+    /// The ACL of an object for the grantee `role`.
+    ///
+    /// An object without an explicit ACL (`NULL`) has the built-in default ACL of PostgreSQL.
+    /// For `PUBLIC`, the built-in default ACL has privileges, for example `EXECUTE` on routines and `USAGE` on types.
+    /// Thus for `PUBLIC` the ACL is `coalesce(acl, acldefault(objectTypeChar, owner))`.
+    /// For all other roles the ACL stays as it is: an object without an explicit ACL gives no entries,
+    /// so the built-in privileges of its owner stay invisible.
+    ///
+    /// @param objectTypeChar the object type for `acldefault`, see
+    ///                       [PostgreSQL: Documentation: System Information Functions](https://www.postgresql.org/docs/current/functions-info.html#FUNCTIONS-ACLITEM-FN-TABLE)
+    public static Field<String[]> aclOfGrantee(
+            Field<String[]> acl,
+            String objectTypeChar,
+            Field<Long> owner,
+            String role
+    ) {
+        if (!isPublicRole(role)) {
+            return acl;
+        }
+
+        return field(
+                // language=SQL
+                "coalesce({0}, pg_catalog.acldefault({1}::\"char\", {2}::oid))",
+                acl.getDataType(),
+                acl,
+                inline(objectTypeChar),
+                owner
         );
     }
 

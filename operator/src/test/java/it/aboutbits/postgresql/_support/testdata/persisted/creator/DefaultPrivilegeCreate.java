@@ -48,6 +48,9 @@ public class DefaultPrivilegeCreate extends TestDataCreator<DefaultPrivilege> {
 
     private @Nullable String withSchema;
 
+    @Setter(AccessLevel.NONE)
+    private boolean withoutSchema = false;
+
     private DefaultPrivilegeObjectType withObjectType = DefaultPrivilegeObjectType.SCHEMA;
 
     @Setter(AccessLevel.NONE)
@@ -72,6 +75,12 @@ public class DefaultPrivilegeCreate extends TestDataCreator<DefaultPrivilege> {
     @SuppressWarnings("unused")
     public DefaultPrivilegeCreate withPrivileges(Privilege... privileges) {
         this.withPrivileges = List.of(privileges);
+        return this;
+    }
+
+    /// Creates a global DefaultPrivilege, without a schema.
+    public DefaultPrivilegeCreate withoutSchema() {
+        withoutSchema = true;
         return this;
     }
 
@@ -107,8 +116,8 @@ public class DefaultPrivilegeCreate extends TestDataCreator<DefaultPrivilege> {
 
         spec.setObjectType(withObjectType);
 
-        if (withObjectType != DefaultPrivilegeObjectType.SCHEMA
-                || withSchema != null
+        if (!withoutSchema
+                && (withObjectType != DefaultPrivilegeObjectType.SCHEMA || withSchema != null)
         ) {
             spec.setSchema(getSchema());
         }

@@ -52,6 +52,7 @@ import static it.aboutbits.postgresql.core.Privilege.MAINTAIN;
 import static it.aboutbits.postgresql.core.Privilege.SELECT;
 import static it.aboutbits.postgresql.core.Privilege.USAGE;
 import static it.aboutbits.postgresql.core.ReclaimPolicy.DELETE;
+import static it.aboutbits.postgresql.core.SQLUtil.PUBLIC_ROLE;
 import static it.aboutbits.postgresql.crd.grant.GrantObjectType.DATABASE;
 import static it.aboutbits.postgresql.crd.grant.GrantObjectType.ROUTINE;
 import static it.aboutbits.postgresql.crd.grant.GrantObjectType.SCHEMA;
@@ -60,6 +61,7 @@ import static it.aboutbits.postgresql.crd.grant.GrantObjectType.TABLE;
 import static it.aboutbits.postgresql.crd.grant.GrantObjectType.TYPE;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatExceptionOfType;
+import static org.assertj.core.api.Assertions.assertThatNoException;
 import static org.awaitility.Awaitility.await;
 import static org.jooq.impl.DSL.quotedName;
 import static org.jooq.impl.DSL.using;
@@ -148,17 +150,17 @@ class GrantReconcilerTest {
             }
 
             @Test
-            @DisplayName("Should fail when the privileges are an empty List (CEL rule)")
-            void failWhenPrivilegesAreAnEmptyList() {
+            @DisplayName("Should accept an empty privileges list, which revokes all privileges of the role")
+            void acceptWhenPrivilegesAreAnEmptyList() {
                 // then
-                assertThatExceptionOfType(KubernetesClientException.class).isThrownBy(() ->
+                assertThatNoException().isThrownBy(() ->
                         // given / when
                         given.one()
                                 .grant()
-                                .withObjectType(SCHEMA)
+                                .withObjectType(DATABASE)
                                 .withPrivileges(List.of())
                                 .apply()
-                ).withMessageContaining("The Grant privileges must not be empty.");
+                );
             }
         }
 
@@ -2481,6 +2483,967 @@ class GrantReconcilerTest {
     }
 
     @Nested
+    class PublicAndEmptyPrivilegesTests {
+        @Test
+        @DisplayName("Should revoke the built-in EXECUTE of public on all routines, grant it back, and keep it on delete")
+        void revokeFromPublicOnAllRoutines() {
+            // given
+            var clusterConnectionMain = given.one()
+                    .clusterConnection()
+                    .returnFirst();
+
+            var database = given.one()
+                    .database()
+                    .withClusterConnectionName(clusterConnectionMain.getMetadata().getName())
+                    .withReclaimPolicy(DELETE)
+                    .returnFirst();
+
+            var clusterConnectionDb = given.one()
+                    .clusterConnection()
+                    .withDatabase(database.getSpec().getName())
+                    .returnFirst();
+
+            var schema = given.one()
+                    .schema()
+                    .withClusterConnectionName(clusterConnectionDb.getMetadata().getName())
+                    .withDatabase(database.getSpec().getName())
+                    .withReclaimPolicy(DELETE)
+                    .returnFirst();
+
+            var databaseName = database.getSpec().getName();
+            var schemaName = schema.getSpec().getName();
+            var schemaQuoted = quotedName(schemaName);
+
+            // Routines without an explicit ACL have the built-in EXECUTE privilege of public
+            execute(clusterConnectionDb, databaseName, "create function {0}.calc(integer) returns integer language sql as 'select 1'", schemaQuoted);
+            execute(clusterConnectionDb, databaseName, "create procedure {0}.do_nothing() language sql as 'select 1'", schemaQuoted);
+
+            var routineKeys = List.of(
+                    routineKey(schemaName, "calc(integer)"),
+                    routineKey(schemaName, "do_nothing()")
+            );
+
+            for (var routineKey : routineKeys) {
+                assertThat(roleHasPrivilege(clusterConnectionDb, databaseName, "has_function_privilege({0}, {1}::regprocedure, 'EXECUTE')", PUBLIC_ROLE, routineKey)).isTrue();
+            }
+
+            // when
+            var grant = given.one()
+                    .grant()
+                    .withClusterConnectionName(clusterConnectionDb.getMetadata().getName())
+                    .withDatabase(databaseName)
+                    .withSchema(schemaName)
+                    .withRole(PUBLIC_ROLE)
+                    .withObjectType(ROUTINE)
+                    .withObjects(List.of())
+                    .withPrivileges(List.of())
+                    .returnFirst();
+
+            // then
+            assertThat(grant.getStatus().getPhase()).isEqualTo(CRPhase.READY);
+
+            for (var routineKey : routineKeys) {
+                assertThatNoPrivileges(clusterConnectionDb, grant, routineKey);
+                assertThat(roleHasPrivilege(clusterConnectionDb, databaseName, "has_function_privilege({0}, {1}::regprocedure, 'EXECUTE')", PUBLIC_ROLE, routineKey)).isFalse();
+            }
+
+            // given: the privileges change, the bulk grant gives public EXECUTE on all routines again
+            var initialGeneration = grant.getStatus().getObservedGeneration();
+
+            grant.getSpec().setPrivileges(List.of(EXECUTE));
+
+            // when
+            applyGrant(
+                    grant,
+                    g -> g.getStatus().getObservedGeneration() >= initialGeneration + 1
+            );
+
+            // then
+            for (var routineKey : routineKeys) {
+                assertThat(roleHasPrivilege(clusterConnectionDb, databaseName, "has_function_privilege({0}, {1}::regprocedure, 'EXECUTE')", PUBLIC_ROLE, routineKey)).isTrue();
+            }
+
+            // when: grant CR instance delete
+            kubernetesClient.resources(Grant.class)
+                    .resource(grant)
+                    .withTimeout(5, TimeUnit.SECONDS)
+                    .delete();
+
+            // then: the delete never revokes a built-in privilege of public
+            for (var routineKey : routineKeys) {
+                assertThatPrivileges(clusterConnectionDb, grant, routineKey, Set.of(EXECUTE));
+                assertThat(roleHasPrivilege(clusterConnectionDb, databaseName, "has_function_privilege({0}, {1}::regprocedure, 'EXECUTE')", PUBLIC_ROLE, routineKey)).isTrue();
+            }
+
+            // cleanup
+            execute(clusterConnectionDb, databaseName, "drop function {0}.calc(integer)", schemaQuoted);
+            execute(clusterConnectionDb, databaseName, "drop procedure {0}.do_nothing()", schemaQuoted);
+        }
+
+        @Test
+        @DisplayName("Should revoke the built-in EXECUTE of public only on the listed routine, keep it on the unlisted routines, and keep both on delete")
+        void publicGrantKeepsBuiltInPrivilegesOnUnlistedRoutines() {
+            // given
+            var clusterConnectionMain = given.one()
+                    .clusterConnection()
+                    .returnFirst();
+
+            var database = given.one()
+                    .database()
+                    .withClusterConnectionName(clusterConnectionMain.getMetadata().getName())
+                    .withReclaimPolicy(DELETE)
+                    .returnFirst();
+
+            var clusterConnectionDb = given.one()
+                    .clusterConnection()
+                    .withDatabase(database.getSpec().getName())
+                    .returnFirst();
+
+            var schema = given.one()
+                    .schema()
+                    .withClusterConnectionName(clusterConnectionDb.getMetadata().getName())
+                    .withDatabase(database.getSpec().getName())
+                    .withReclaimPolicy(DELETE)
+                    .returnFirst();
+
+            var databaseName = database.getSpec().getName();
+            var schemaName = schema.getSpec().getName();
+            var schemaQuoted = quotedName(schemaName);
+
+            execute(clusterConnectionDb, databaseName, "create function {0}.listed() returns integer language sql as 'select 1'", schemaQuoted);
+            execute(clusterConnectionDb, databaseName, "create function {0}.unlisted() returns integer language sql as 'select 1'", schemaQuoted);
+
+            var listedKey = routineKey(schemaName, "listed()");
+            var unlistedKey = routineKey(schemaName, "unlisted()");
+
+            assertThat(roleHasPrivilege(clusterConnectionDb, databaseName, "has_function_privilege({0}, {1}::regprocedure, 'EXECUTE')", PUBLIC_ROLE, unlistedKey)).isTrue();
+
+            // when
+            var grant = given.one()
+                    .grant()
+                    .withClusterConnectionName(clusterConnectionDb.getMetadata().getName())
+                    .withDatabase(databaseName)
+                    .withSchema(schemaName)
+                    .withRole(PUBLIC_ROLE)
+                    .withObjectType(ROUTINE)
+                    .withObjects("listed")
+                    .withPrivileges(List.of())
+                    .returnFirst();
+
+            // then: the listed routine gets exactly the listed privileges, the unlisted one keeps the built-in EXECUTE
+            assertThat(grant.getStatus().getPhase()).isEqualTo(CRPhase.READY);
+
+            assertThatNoPrivileges(clusterConnectionDb, grant, listedKey);
+            assertThatPrivileges(clusterConnectionDb, grant, unlistedKey, Set.of(EXECUTE));
+            assertThat(roleHasPrivilege(clusterConnectionDb, databaseName, "has_function_privilege({0}, {1}::regprocedure, 'EXECUTE')", PUBLIC_ROLE, listedKey)).isFalse();
+            assertThat(roleHasPrivilege(clusterConnectionDb, databaseName, "has_function_privilege({0}, {1}::regprocedure, 'EXECUTE')", PUBLIC_ROLE, unlistedKey)).isTrue();
+
+            // when: grant CR instance delete
+            kubernetesClient.resources(Grant.class)
+                    .resource(grant)
+                    .withTimeout(5, TimeUnit.SECONDS)
+                    .delete();
+
+            // then: the delete does not grant the revoked EXECUTE back, and does not revoke the built-in one
+            assertThatNoPrivileges(clusterConnectionDb, grant, listedKey);
+            assertThatPrivileges(clusterConnectionDb, grant, unlistedKey, Set.of(EXECUTE));
+            assertThat(roleHasPrivilege(clusterConnectionDb, databaseName, "has_function_privilege({0}, {1}::regprocedure, 'EXECUTE')", PUBLIC_ROLE, listedKey)).isFalse();
+            assertThat(roleHasPrivilege(clusterConnectionDb, databaseName, "has_function_privilege({0}, {1}::regprocedure, 'EXECUTE')", PUBLIC_ROLE, unlistedKey)).isTrue();
+
+            // cleanup
+            execute(clusterConnectionDb, databaseName, "drop function {0}.listed()", schemaQuoted);
+            execute(clusterConnectionDb, databaseName, "drop function {0}.unlisted()", schemaQuoted);
+        }
+
+        @Test
+        @DisplayName("Should reconcile to ERROR when the admin cannot revoke a built-in privilege of public, and delete without revoking it")
+        void errorWhenAdminCannotRevokeFromPublic() {
+            // given
+            var clusterConnectionMain = given.one()
+                    .clusterConnection()
+                    .returnFirst();
+
+            var database = given.one()
+                    .database()
+                    .withClusterConnectionName(clusterConnectionMain.getMetadata().getName())
+                    .withReclaimPolicy(DELETE)
+                    .returnFirst();
+
+            var clusterConnectionDb = given.one()
+                    .clusterConnection()
+                    .withDatabase(database.getSpec().getName())
+                    .returnFirst();
+
+            var schema = given.one()
+                    .schema()
+                    .withClusterConnectionName(clusterConnectionDb.getMetadata().getName())
+                    .withDatabase(database.getSpec().getName())
+                    .withReclaimPolicy(DELETE)
+                    .returnFirst();
+
+            var databaseName = database.getSpec().getName();
+            var schemaName = schema.getSpec().getName();
+            var schemaQuoted = quotedName(schemaName);
+
+            // The routine is owned by the superuser, and the admin of the Grant does not inherit its privileges
+            execute(clusterConnectionDb, databaseName, "create function {0}.calc() returns integer language sql as 'select 1'", schemaQuoted);
+            var routineKey = routineKey(schemaName, "calc()");
+
+            var adminConnection = givenNonOwnerAdminConnection(clusterConnectionMain, clusterConnectionDb, databaseName, schemaQuoted);
+
+            assertThat(roleHasPrivilege(clusterConnectionDb, databaseName, "has_function_privilege({0}, {1}::regprocedure, 'EXECUTE')", PUBLIC_ROLE, routineKey)).isTrue();
+
+            var grantName = "test-grant-public-not-revoked";
+            var grants = kubernetesClient.resources(Grant.class)
+                    .withName(grantName);
+
+            // The finally removes the finalizer when an assertion fails before the delete finishes
+            try {
+                // when
+                var grant = given.one()
+                        .grant()
+                        .withName(grantName)
+                        .withClusterConnectionName(adminConnection.getMetadata().getName())
+                        .withDatabase(databaseName)
+                        .withSchema(schemaName)
+                        .withRole(PUBLIC_ROLE)
+                        .withObjectType(ROUTINE)
+                        .withObjects(List.of())
+                        .withPrivileges(List.of())
+                        .returnFirst();
+
+                // then
+                assertThat(grant)
+                        .isNotNull()
+                        .extracting(Grant::getStatus)
+                        .satisfies(status -> {
+                            assertThat(status.getPhase()).isEqualTo(CRPhase.ERROR);
+                            assertThat(status.getMessage())
+                                    .startsWith("Could not apply the listed privileges")
+                                    .contains("%s: not revoked EXECUTE (granted by ".formatted(routineKey));
+                        });
+
+                assertThat(roleHasPrivilege(clusterConnectionDb, databaseName, "has_function_privilege({0}, {1}::regprocedure, 'EXECUTE')", PUBLIC_ROLE, routineKey)).isTrue();
+
+                // when: grant CR instance delete
+                kubernetesClient.resources(Grant.class)
+                        .resource(grant)
+                        .withTimeout(5, TimeUnit.SECONDS)
+                        .delete();
+
+                // then: the delete finishes, as it never revokes a built-in privilege of public
+                assertThat(grants.get()).isNull();
+                assertThat(roleHasPrivilege(clusterConnectionDb, databaseName, "has_function_privilege({0}, {1}::regprocedure, 'EXECUTE')", PUBLIC_ROLE, routineKey)).isTrue();
+            } finally {
+                // cleanup: remove the finalizer, in case an assertion failed before the delete finished
+                deleteWithoutFinalizer(grants);
+
+                execute(clusterConnectionDb, databaseName, "drop function {0}.calc()", schemaQuoted);
+                execute(clusterConnectionDb, databaseName, "revoke usage on schema {0} from {1}", schemaQuoted, quotedName(NON_OWNER_ADMIN_ROLE));
+                execute(clusterConnectionMain, clusterConnectionMain.getSpec().getDatabase(), "drop role if exists {0}", quotedName(NON_OWNER_ADMIN_ROLE));
+            }
+        }
+
+        @Test
+        @DisplayName("Should revoke the built-in USAGE of public on all types")
+        void revokeFromPublicOnAllTypes() {
+            // given
+            var clusterConnectionMain = given.one()
+                    .clusterConnection()
+                    .returnFirst();
+
+            var database = given.one()
+                    .database()
+                    .withClusterConnectionName(clusterConnectionMain.getMetadata().getName())
+                    .withReclaimPolicy(DELETE)
+                    .returnFirst();
+
+            var clusterConnectionDb = given.one()
+                    .clusterConnection()
+                    .withDatabase(database.getSpec().getName())
+                    .returnFirst();
+
+            var schema = given.one()
+                    .schema()
+                    .withClusterConnectionName(clusterConnectionDb.getMetadata().getName())
+                    .withDatabase(database.getSpec().getName())
+                    .withReclaimPolicy(DELETE)
+                    .returnFirst();
+
+            var databaseName = database.getSpec().getName();
+            var schemaName = schema.getSpec().getName();
+            var schemaQuoted = quotedName(schemaName);
+            var typeName = dsl().render(quotedName(schemaName, "mood"));
+
+            // A type without an explicit ACL has the built-in USAGE privilege of public
+            execute(clusterConnectionDb, databaseName, "create type {0}.mood as enum ('happy', 'sad')", schemaQuoted);
+
+            assertThat(roleHasPrivilege(clusterConnectionDb, databaseName, "has_type_privilege({0}, {1}::regtype, 'USAGE')", PUBLIC_ROLE, typeName)).isTrue();
+
+            // when
+            var grant = given.one()
+                    .grant()
+                    .withClusterConnectionName(clusterConnectionDb.getMetadata().getName())
+                    .withDatabase(databaseName)
+                    .withSchema(schemaName)
+                    .withRole(PUBLIC_ROLE)
+                    .withObjectType(TYPE)
+                    .withObjects(List.of())
+                    .withPrivileges(List.of())
+                    .returnFirst();
+
+            // then
+            assertThat(grant.getStatus().getPhase()).isEqualTo(CRPhase.READY);
+            assertThat(roleHasPrivilege(clusterConnectionDb, databaseName, "has_type_privilege({0}, {1}::regtype, 'USAGE')", PUBLIC_ROLE, typeName)).isFalse();
+
+            // cleanup
+            kubernetesClient.resources(Grant.class)
+                    .resource(grant)
+                    .withTimeout(5, TimeUnit.SECONDS)
+                    .delete();
+            execute(clusterConnectionDb, databaseName, "drop type {0}.mood", schemaQuoted);
+        }
+
+        @Test
+        @DisplayName("Should revoke the built-in CONNECT and TEMPORARY of public on the database")
+        void revokeFromPublicOnDatabase() {
+            // given
+            var clusterConnectionMain = given.one()
+                    .clusterConnection()
+                    .returnFirst();
+
+            var database = given.one()
+                    .database()
+                    .withClusterConnectionName(clusterConnectionMain.getMetadata().getName())
+                    .withReclaimPolicy(DELETE)
+                    .returnFirst();
+
+            var clusterConnectionDb = given.one()
+                    .clusterConnection()
+                    .withDatabase(database.getSpec().getName())
+                    .returnFirst();
+
+            var databaseName = database.getSpec().getName();
+
+            assertThat(roleHasPrivilege(clusterConnectionDb, databaseName, "has_database_privilege({0}, {1}, 'CONNECT')", PUBLIC_ROLE, databaseName)).isTrue();
+            assertThat(roleHasPrivilege(clusterConnectionDb, databaseName, "has_database_privilege({0}, {1}, 'TEMPORARY')", PUBLIC_ROLE, databaseName)).isTrue();
+
+            // when
+            var grant = given.one()
+                    .grant()
+                    .withClusterConnectionName(clusterConnectionDb.getMetadata().getName())
+                    .withDatabase(databaseName)
+                    .withRole(PUBLIC_ROLE)
+                    .withObjectType(DATABASE)
+                    .withPrivileges(List.of())
+                    .returnFirst();
+
+            // then
+            assertThat(grant.getStatus().getPhase()).isEqualTo(CRPhase.READY);
+
+            assertThatNoPrivileges(clusterConnectionDb, grant, databaseName);
+            assertThat(roleHasPrivilege(clusterConnectionDb, databaseName, "has_database_privilege({0}, {1}, 'CONNECT')", PUBLIC_ROLE, databaseName)).isFalse();
+            assertThat(roleHasPrivilege(clusterConnectionDb, databaseName, "has_database_privilege({0}, {1}, 'TEMPORARY')", PUBLIC_ROLE, databaseName)).isFalse();
+        }
+
+        @Test
+        @DisplayName("Should set exactly CONNECT for public on the database, leave other databases untouched, and keep CONNECT on delete")
+        void publicDatabaseGrantKeepsBuiltInPrivilegesOnDelete() {
+            // given
+            var clusterConnectionMain = given.one()
+                    .clusterConnection()
+                    .returnFirst();
+
+            var database = given.one()
+                    .database()
+                    .withClusterConnectionName(clusterConnectionMain.getMetadata().getName())
+                    .withReclaimPolicy(DELETE)
+                    .returnFirst();
+
+            var clusterConnectionDb = given.one()
+                    .clusterConnection()
+                    .withDatabase(database.getSpec().getName())
+                    .returnFirst();
+
+            var databaseName = database.getSpec().getName();
+            var mainDatabaseName = clusterConnectionMain.getSpec().getDatabase();
+
+            var grantName = "test-grant-public-database";
+            var grants = kubernetesClient.resources(Grant.class)
+                    .withName(grantName);
+
+            try {
+                // when
+                var grant = given.one()
+                        .grant()
+                        .withName(grantName)
+                        .withClusterConnectionName(clusterConnectionDb.getMetadata().getName())
+                        .withDatabase(databaseName)
+                        .withRole(PUBLIC_ROLE)
+                        .withObjectType(DATABASE)
+                        .withPrivileges(CONNECT)
+                        .returnFirst();
+
+                // then
+                assertThat(grant.getStatus().getPhase()).isEqualTo(CRPhase.READY);
+
+                assertThatPrivileges(clusterConnectionDb, grant, databaseName, Set.of(CONNECT));
+                assertThat(roleHasPrivilege(clusterConnectionDb, databaseName, "has_database_privilege({0}, {1}, 'CONNECT')", PUBLIC_ROLE, databaseName)).isTrue();
+                assertThat(roleHasPrivilege(clusterConnectionDb, databaseName, "has_database_privilege({0}, {1}, 'TEMPORARY')", PUBLIC_ROLE, databaseName)).isFalse();
+                assertThat(roleHasPrivilege(clusterConnectionMain, mainDatabaseName, "has_database_privilege({0}, {1}, 'CONNECT')", PUBLIC_ROLE, mainDatabaseName)).isTrue();
+                assertThat(roleHasPrivilege(clusterConnectionMain, mainDatabaseName, "has_database_privilege({0}, {1}, 'TEMPORARY')", PUBLIC_ROLE, mainDatabaseName)).isTrue();
+
+                // when: grant CR instance delete
+                grants.withTimeout(5, TimeUnit.SECONDS).delete();
+
+                // then: the delete keeps the built-in CONNECT, and does not grant the revoked TEMPORARY back
+                assertThat(roleHasPrivilege(clusterConnectionDb, databaseName, "has_database_privilege({0}, {1}, 'CONNECT')", PUBLIC_ROLE, databaseName)).isTrue();
+                assertThat(roleHasPrivilege(clusterConnectionDb, databaseName, "has_database_privilege({0}, {1}, 'TEMPORARY')", PUBLIC_ROLE, databaseName)).isFalse();
+                assertThat(roleHasPrivilege(clusterConnectionMain, mainDatabaseName, "has_database_privilege({0}, {1}, 'CONNECT')", PUBLIC_ROLE, mainDatabaseName)).isTrue();
+                assertThat(roleHasPrivilege(clusterConnectionMain, mainDatabaseName, "has_database_privilege({0}, {1}, 'TEMPORARY')", PUBLIC_ROLE, mainDatabaseName)).isTrue();
+            } finally {
+                // cleanup
+                grants.withTimeout(5, TimeUnit.SECONDS).delete();
+            }
+        }
+
+        @Test
+        @DisplayName("Should keep the initial USAGE of public on the schema public on delete")
+        void publicSchemaGrantKeepsInitialPrivilegesOnDelete() {
+            // given
+            var clusterConnectionMain = given.one()
+                    .clusterConnection()
+                    .returnFirst();
+
+            var database = given.one()
+                    .database()
+                    .withClusterConnectionName(clusterConnectionMain.getMetadata().getName())
+                    .withReclaimPolicy(DELETE)
+                    .returnFirst();
+
+            var clusterConnectionDb = given.one()
+                    .clusterConnection()
+                    .withDatabase(database.getSpec().getName())
+                    .returnFirst();
+
+            var databaseName = database.getSpec().getName();
+
+            var grantName = "test-grant-public-schema-public";
+            var grants = kubernetesClient.resources(Grant.class)
+                    .withName(grantName);
+
+            try {
+                // when
+                var grant = given.one()
+                        .grant()
+                        .withName(grantName)
+                        .withClusterConnectionName(clusterConnectionDb.getMetadata().getName())
+                        .withDatabase(databaseName)
+                        .withSchema("public")
+                        .withRole(PUBLIC_ROLE)
+                        .withObjectType(SCHEMA)
+                        .withPrivileges(USAGE)
+                        .returnFirst();
+
+                // then
+                assertThat(grant.getStatus().getPhase()).isEqualTo(CRPhase.READY);
+                assertThat(roleHasPrivilege(clusterConnectionDb, databaseName, "has_schema_privilege({0}, {1}, 'USAGE')", PUBLIC_ROLE, "public")).isTrue();
+
+                // when: grant CR instance delete
+                grants.withTimeout(5, TimeUnit.SECONDS).delete();
+
+                // then: initdb gives PUBLIC USAGE on the schema public, as pg_init_privs records it
+                assertThat(grants.get()).isNull();
+                assertThat(roleHasPrivilege(clusterConnectionDb, databaseName, "has_schema_privilege({0}, {1}, 'USAGE')", PUBLIC_ROLE, "public")).isTrue();
+            } finally {
+                // cleanup
+                grants.withTimeout(5, TimeUnit.SECONDS).delete();
+            }
+        }
+
+        @Test
+        @DisplayName("Should revoke the initial USAGE of public on the schema public for an empty privileges list, and not grant it back on delete")
+        void publicSchemaGrantRevokesInitialPrivilegesForEmptyPrivileges() {
+            // given
+            var clusterConnectionMain = given.one()
+                    .clusterConnection()
+                    .returnFirst();
+
+            var database = given.one()
+                    .database()
+                    .withClusterConnectionName(clusterConnectionMain.getMetadata().getName())
+                    .withReclaimPolicy(DELETE)
+                    .returnFirst();
+
+            var clusterConnectionDb = given.one()
+                    .clusterConnection()
+                    .withDatabase(database.getSpec().getName())
+                    .returnFirst();
+
+            var databaseName = database.getSpec().getName();
+
+            var grantName = "test-grant-public-schema-public-empty";
+            var grants = kubernetesClient.resources(Grant.class)
+                    .withName(grantName);
+
+            try {
+                // when
+                var grant = given.one()
+                        .grant()
+                        .withName(grantName)
+                        .withClusterConnectionName(clusterConnectionDb.getMetadata().getName())
+                        .withDatabase(databaseName)
+                        .withSchema("public")
+                        .withRole(PUBLIC_ROLE)
+                        .withObjectType(SCHEMA)
+                        .withPrivileges(List.of())
+                        .returnFirst();
+
+                // then: a listed object gets exactly the listed privileges, also when pg_init_privs records one of them
+                assertThat(grant.getStatus().getPhase()).isEqualTo(CRPhase.READY);
+                assertThat(roleHasPrivilege(clusterConnectionDb, databaseName, "has_schema_privilege({0}, {1}, 'USAGE')", PUBLIC_ROLE, "public")).isFalse();
+
+                // when: grant CR instance delete
+                grants.withTimeout(5, TimeUnit.SECONDS).delete();
+
+                // then: the delete does not grant the initial USAGE back
+                assertThat(grants.get()).isNull();
+                assertThat(roleHasPrivilege(clusterConnectionDb, databaseName, "has_schema_privilege({0}, {1}, 'USAGE')", PUBLIC_ROLE, "public")).isFalse();
+            } finally {
+                // cleanup
+                grants.withTimeout(5, TimeUnit.SECONDS).delete();
+                execute(clusterConnectionDb, databaseName, "grant usage on schema public to public");
+            }
+        }
+
+        @Test
+        @DisplayName("Should keep the initial SELECT of public on the unlisted views of an extension, after the reconcile and on delete")
+        void publicTableGrantKeepsInitialPrivilegesOnUnlistedViews() {
+            // given
+            var clusterConnectionMain = given.one()
+                    .clusterConnection()
+                    .returnFirst();
+
+            var database = given.one()
+                    .database()
+                    .withClusterConnectionName(clusterConnectionMain.getMetadata().getName())
+                    .withReclaimPolicy(DELETE)
+                    .returnFirst();
+
+            var clusterConnectionDb = given.one()
+                    .clusterConnection()
+                    .withDatabase(database.getSpec().getName())
+                    .returnFirst();
+
+            var schema = given.one()
+                    .schema()
+                    .withClusterConnectionName(clusterConnectionDb.getMetadata().getName())
+                    .withDatabase(database.getSpec().getName())
+                    .withReclaimPolicy(DELETE)
+                    .returnFirst();
+
+            var databaseName = database.getSpec().getName();
+            var schemaName = schema.getSpec().getName();
+            var listedTable = dsl().render(quotedName(schemaName, "listed"));
+            var extensionViews = List.of(
+                    dsl().render(quotedName(schemaName, "pg_stat_statements")),
+                    dsl().render(quotedName(schemaName, "pg_stat_statements_info"))
+            );
+
+            var grantName = "test-grant-public-initial-table";
+            var grants = kubernetesClient.resources(Grant.class)
+                    .withName(grantName);
+
+            createTable(clusterConnectionDb, databaseName, schemaName, "listed");
+
+            try {
+                // The script of pg_stat_statements grants SELECT on its views to PUBLIC, so pg_init_privs records it;
+                // only a query of the views needs the library in shared_preload_libraries
+                execute(clusterConnectionDb, databaseName, "create extension pg_stat_statements schema {0}", quotedName(schemaName));
+
+                for (var view : extensionViews) {
+                    assertThat(roleHasPrivilege(clusterConnectionDb, databaseName, "has_table_privilege({0}, {1}, 'SELECT')", PUBLIC_ROLE, view)).isTrue();
+                }
+
+                // when
+                var grant = given.one()
+                        .grant()
+                        .withName(grantName)
+                        .withClusterConnectionName(clusterConnectionDb.getMetadata().getName())
+                        .withDatabase(databaseName)
+                        .withSchema(schemaName)
+                        .withRole(PUBLIC_ROLE)
+                        .withObjectType(TABLE)
+                        .withObjects("listed")
+                        .withPrivileges(SELECT)
+                        .returnFirst();
+
+                // then: the initial SELECT of public on the unlisted views stays
+                assertThat(grant.getStatus().getPhase()).isEqualTo(CRPhase.READY);
+
+                assertThat(roleHasPrivilege(clusterConnectionDb, databaseName, "has_table_privilege({0}, {1}, 'SELECT')", PUBLIC_ROLE, listedTable)).isTrue();
+                for (var view : extensionViews) {
+                    assertThat(roleHasPrivilege(clusterConnectionDb, databaseName, "has_table_privilege({0}, {1}, 'SELECT')", PUBLIC_ROLE, view)).isTrue();
+                }
+
+                // when: grant CR instance delete
+                grants.withTimeout(5, TimeUnit.SECONDS).delete();
+
+                // then
+                assertThat(grants.get()).isNull();
+                assertThat(roleHasPrivilege(clusterConnectionDb, databaseName, "has_table_privilege({0}, {1}, 'SELECT')", PUBLIC_ROLE, listedTable)).isFalse();
+                for (var view : extensionViews) {
+                    assertThat(roleHasPrivilege(clusterConnectionDb, databaseName, "has_table_privilege({0}, {1}, 'SELECT')", PUBLIC_ROLE, view)).isTrue();
+                }
+            } finally {
+                // cleanup
+                grants.withTimeout(5, TimeUnit.SECONDS).delete();
+                execute(clusterConnectionDb, databaseName, "drop extension if exists pg_stat_statements");
+                execute(clusterConnectionDb, databaseName, "drop table if exists {0}", quotedName(schemaName, "listed"));
+            }
+        }
+
+        @Test
+        @DisplayName("Should revoke SELECT from public on the listed table on delete, as tables have no built-in privileges of public")
+        void publicTableGrantRevokesOnDelete() {
+            // given
+            var clusterConnectionMain = given.one()
+                    .clusterConnection()
+                    .returnFirst();
+
+            var database = given.one()
+                    .database()
+                    .withClusterConnectionName(clusterConnectionMain.getMetadata().getName())
+                    .withReclaimPolicy(DELETE)
+                    .returnFirst();
+
+            var clusterConnectionDb = given.one()
+                    .clusterConnection()
+                    .withDatabase(database.getSpec().getName())
+                    .returnFirst();
+
+            var schema = given.one()
+                    .schema()
+                    .withClusterConnectionName(clusterConnectionDb.getMetadata().getName())
+                    .withDatabase(database.getSpec().getName())
+                    .withReclaimPolicy(DELETE)
+                    .returnFirst();
+
+            var databaseName = database.getSpec().getName();
+            var schemaName = schema.getSpec().getName();
+            var table = dsl().render(quotedName(schemaName, "test_table"));
+
+            var grantName = "test-grant-public-table";
+            var grants = kubernetesClient.resources(Grant.class)
+                    .withName(grantName);
+
+            createTable(clusterConnectionDb, databaseName, schemaName, "test_table");
+
+            try {
+                // when
+                var grant = given.one()
+                        .grant()
+                        .withName(grantName)
+                        .withClusterConnectionName(clusterConnectionDb.getMetadata().getName())
+                        .withDatabase(databaseName)
+                        .withSchema(schemaName)
+                        .withRole(PUBLIC_ROLE)
+                        .withObjectType(TABLE)
+                        .withObjects("test_table")
+                        .withPrivileges(SELECT)
+                        .returnFirst();
+
+                // then
+                assertThat(grant.getStatus().getPhase()).isEqualTo(CRPhase.READY);
+
+                assertThatPrivileges(clusterConnectionDb, grant, "test_table", Set.of(SELECT));
+                assertThat(roleHasPrivilege(clusterConnectionDb, databaseName, "has_table_privilege({0}, {1}, 'SELECT')", PUBLIC_ROLE, table)).isTrue();
+
+                // when: grant CR instance delete
+                grants.withTimeout(5, TimeUnit.SECONDS).delete();
+
+                // then
+                assertThatNoPrivileges(clusterConnectionDb, grant, "test_table");
+                assertThat(roleHasPrivilege(clusterConnectionDb, databaseName, "has_table_privilege({0}, {1}, 'SELECT')", PUBLIC_ROLE, table)).isFalse();
+            } finally {
+                // cleanup
+                grants.withTimeout(5, TimeUnit.SECONDS).delete();
+                deleteTable(clusterConnectionDb, databaseName, schemaName, "test_table");
+            }
+        }
+
+        @Test
+        @DisplayName("Should revoke from public a privilege on an unlisted table, as tables have no built-in privileges of public")
+        void publicGrantRevokesOnUnlistedTable() {
+            // given
+            var clusterConnectionMain = given.one()
+                    .clusterConnection()
+                    .returnFirst();
+
+            var database = given.one()
+                    .database()
+                    .withClusterConnectionName(clusterConnectionMain.getMetadata().getName())
+                    .withReclaimPolicy(DELETE)
+                    .returnFirst();
+
+            var clusterConnectionDb = given.one()
+                    .clusterConnection()
+                    .withDatabase(database.getSpec().getName())
+                    .returnFirst();
+
+            var schema = given.one()
+                    .schema()
+                    .withClusterConnectionName(clusterConnectionDb.getMetadata().getName())
+                    .withDatabase(database.getSpec().getName())
+                    .withReclaimPolicy(DELETE)
+                    .returnFirst();
+
+            var databaseName = database.getSpec().getName();
+            var schemaName = schema.getSpec().getName();
+            var unlistedTable = dsl().render(quotedName(schemaName, "unlisted"));
+
+            var grantName = "test-grant-public-unlisted-table";
+            var grants = kubernetesClient.resources(Grant.class)
+                    .withName(grantName);
+
+            createTable(clusterConnectionDb, databaseName, schemaName, "listed");
+
+            try {
+                createTable(clusterConnectionDb, databaseName, schemaName, "unlisted");
+                execute(clusterConnectionDb, databaseName, "grant select on {0} to public", quotedName(schemaName, "unlisted"));
+
+                assertThat(roleHasPrivilege(clusterConnectionDb, databaseName, "has_table_privilege({0}, {1}, 'SELECT')", PUBLIC_ROLE, unlistedTable)).isTrue();
+
+                // when
+                var grant = given.one()
+                        .grant()
+                        .withName(grantName)
+                        .withClusterConnectionName(clusterConnectionDb.getMetadata().getName())
+                        .withDatabase(databaseName)
+                        .withSchema(schemaName)
+                        .withRole(PUBLIC_ROLE)
+                        .withObjectType(TABLE)
+                        .withObjects("listed")
+                        .withPrivileges(SELECT)
+                        .returnFirst();
+
+                // then: SELECT on the unlisted table is no built-in privilege of public, so the reconcile revokes it
+                assertThat(grant.getStatus().getPhase()).isEqualTo(CRPhase.READY);
+
+                assertThat(roleHasPrivilege(clusterConnectionDb, databaseName, "has_table_privilege({0}, {1}, 'SELECT')", PUBLIC_ROLE, unlistedTable)).isFalse();
+            } finally {
+                // cleanup
+                grants.withTimeout(5, TimeUnit.SECONDS).delete();
+                execute(clusterConnectionDb, databaseName, "drop table if exists {0}", quotedName(schemaName, "listed"));
+                execute(clusterConnectionDb, databaseName, "drop table if exists {0}", quotedName(schemaName, "unlisted"));
+            }
+        }
+
+        @Test
+        @DisplayName("Should revoke all privileges of a role when the privileges list is empty")
+        void revokeAllPrivilegesOfRole() {
+            // given
+            var clusterConnectionMain = given.one()
+                    .clusterConnection()
+                    .returnFirst();
+
+            var database = given.one()
+                    .database()
+                    .withClusterConnectionName(clusterConnectionMain.getMetadata().getName())
+                    .withReclaimPolicy(DELETE)
+                    .returnFirst();
+
+            var clusterConnectionDb = given.one()
+                    .clusterConnection()
+                    .withDatabase(database.getSpec().getName())
+                    .returnFirst();
+
+            var schema = given.one()
+                    .schema()
+                    .withClusterConnectionName(clusterConnectionDb.getMetadata().getName())
+                    .withDatabase(database.getSpec().getName())
+                    .withReclaimPolicy(DELETE)
+                    .returnFirst();
+
+            var databaseName = database.getSpec().getName();
+            var schemaName = schema.getSpec().getName();
+
+            var role = given.one()
+                    .role()
+                    .withClusterConnectionName(clusterConnectionMain.getMetadata().getName())
+                    .returnFirst();
+
+            createTable(clusterConnectionDb, databaseName, schemaName, "test_table");
+
+            var grant = given.one()
+                    .grant()
+                    .withClusterConnectionName(clusterConnectionDb.getMetadata().getName())
+                    .withDatabase(databaseName)
+                    .withSchema(schemaName)
+                    .withRole(role.getSpec().getName())
+                    .withObjectType(TABLE)
+                    .withObjects("test_table")
+                    .withPrivileges(SELECT)
+                    .returnFirst();
+
+            assertThatPrivileges(clusterConnectionDb, grant, "test_table", Set.of(SELECT));
+
+            // when
+            var initialGeneration = grant.getStatus().getObservedGeneration();
+
+            grant.getSpec().setPrivileges(List.of());
+
+            applyGrant(
+                    grant,
+                    g -> g.getStatus().getObservedGeneration() >= initialGeneration + 1
+            );
+
+            // then
+            assertThatNoPrivileges(clusterConnectionDb, grant, "test_table");
+
+            // cleanup
+            deleteTable(clusterConnectionDb, databaseName, schemaName, "test_table");
+        }
+
+        @Test
+        @DisplayName("Should leave a table that the role owns untouched, also without an explicit ACL")
+        void leaveOwnedTableWithoutAclUntouched() {
+            // given
+            var clusterConnectionMain = given.one()
+                    .clusterConnection()
+                    .returnFirst();
+
+            var database = given.one()
+                    .database()
+                    .withClusterConnectionName(clusterConnectionMain.getMetadata().getName())
+                    .withReclaimPolicy(DELETE)
+                    .returnFirst();
+
+            var clusterConnectionDb = given.one()
+                    .clusterConnection()
+                    .withDatabase(database.getSpec().getName())
+                    .returnFirst();
+
+            var schema = given.one()
+                    .schema()
+                    .withClusterConnectionName(clusterConnectionDb.getMetadata().getName())
+                    .withDatabase(database.getSpec().getName())
+                    .withReclaimPolicy(DELETE)
+                    .returnFirst();
+
+            var databaseName = database.getSpec().getName();
+            var schemaName = schema.getSpec().getName();
+
+            var role = given.one()
+                    .role()
+                    .withClusterConnectionName(clusterConnectionMain.getMetadata().getName())
+                    .returnFirst();
+
+            createTable(clusterConnectionDb, databaseName, schemaName, "owned_table");
+            createTable(clusterConnectionDb, databaseName, schemaName, "other_table");
+            changeTableOwner(clusterConnectionDb, databaseName, schemaName, "owned_table", role.getSpec().getName());
+
+            try {
+                // when
+                var grant = given.one()
+                        .grant()
+                        .withClusterConnectionName(clusterConnectionDb.getMetadata().getName())
+                        .withDatabase(databaseName)
+                        .withSchema(schemaName)
+                        .withRole(role.getSpec().getName())
+                        .withObjectType(TABLE)
+                        .withObjects("other_table")
+                        .withPrivileges(SELECT)
+                        .returnFirst();
+
+                // then: the operator gives no ACL to the table that the role owns
+                assertThat(grant.getStatus().getPhase()).isEqualTo(CRPhase.READY);
+
+                assertThatPrivileges(clusterConnectionDb, grant, "other_table", Set.of(SELECT));
+                assertThatTableHasNoAcl(clusterConnectionDb, databaseName, schemaName, "owned_table");
+            } finally {
+                // cleanup
+                deleteTable(clusterConnectionDb, databaseName, schemaName, "owned_table");
+                deleteTable(clusterConnectionDb, databaseName, schemaName, "other_table");
+            }
+        }
+
+        @Test
+        @DisplayName("Should grant the built-in EXECUTE back to public after a revoke, and keep it on delete")
+        void grantBackToPublicOnRoutine() {
+            // given
+            var clusterConnectionMain = given.one()
+                    .clusterConnection()
+                    .returnFirst();
+
+            var database = given.one()
+                    .database()
+                    .withClusterConnectionName(clusterConnectionMain.getMetadata().getName())
+                    .withReclaimPolicy(DELETE)
+                    .returnFirst();
+
+            var clusterConnectionDb = given.one()
+                    .clusterConnection()
+                    .withDatabase(database.getSpec().getName())
+                    .returnFirst();
+
+            var schema = given.one()
+                    .schema()
+                    .withClusterConnectionName(clusterConnectionDb.getMetadata().getName())
+                    .withDatabase(database.getSpec().getName())
+                    .withReclaimPolicy(DELETE)
+                    .returnFirst();
+
+            var databaseName = database.getSpec().getName();
+            var schemaName = schema.getSpec().getName();
+            var schemaQuoted = quotedName(schemaName);
+            var routineKey = routineKey(schemaName, "calc()");
+
+            execute(clusterConnectionDb, databaseName, "create function {0}.calc() returns integer language sql as 'select 1'", schemaQuoted);
+
+            var grant = given.one()
+                    .grant()
+                    .withClusterConnectionName(clusterConnectionDb.getMetadata().getName())
+                    .withDatabase(databaseName)
+                    .withSchema(schemaName)
+                    .withRole(PUBLIC_ROLE)
+                    .withObjectType(ROUTINE)
+                    .withObjects("calc")
+                    .withPrivileges(List.of())
+                    .returnFirst();
+
+            assertThat(grant.getStatus().getPhase()).isEqualTo(CRPhase.READY);
+            assertThat(roleHasPrivilege(clusterConnectionDb, databaseName, "has_function_privilege({0}, {1}::regprocedure, 'EXECUTE')", PUBLIC_ROLE, routineKey)).isFalse();
+
+            // when: the privileges change back to the built-in EXECUTE
+            var initialGeneration = grant.getStatus().getObservedGeneration();
+
+            grant.getSpec().setPrivileges(List.of(EXECUTE));
+
+            var updatedGrant = applyGrant(
+                    grant,
+                    g -> g.getStatus().getObservedGeneration() >= initialGeneration + 1
+            );
+
+            // then
+            assertThat(updatedGrant.getStatus().getPhase()).isEqualTo(CRPhase.READY);
+            assertThat(roleHasPrivilege(clusterConnectionDb, databaseName, "has_function_privilege({0}, {1}::regprocedure, 'EXECUTE')", PUBLIC_ROLE, routineKey)).isTrue();
+
+            // when
+            kubernetesClient.resources(Grant.class)
+                    .resource(updatedGrant)
+                    .withTimeout(5, TimeUnit.SECONDS)
+                    .delete();
+
+            // then: the delete never revokes a built-in privilege of public
+            assertThat(roleHasPrivilege(clusterConnectionDb, databaseName, "has_function_privilege({0}, {1}::regprocedure, 'EXECUTE')", PUBLIC_ROLE, routineKey)).isTrue();
+
+            // cleanup
+            execute(clusterConnectionDb, databaseName, "drop function {0}.calc()", schemaQuoted);
+        }
+    }
+
+    @Nested
     class AppliedPrivilegesTests {
         @Test
         @DisplayName("Should reconcile to ERROR when the admin cannot grant on a routine of another owner to a named role")
@@ -3134,9 +4097,10 @@ class GrantReconcilerTest {
 
     @Nested
     class ExactNameTests {
-        @Test
-        @DisplayName("Should grant and revoke on the role with the exact name, also for upper-case letters")
-        void grantToRoleWithExactName() {
+        @ParameterizedTest
+        @ValueSource(strings = {EXACT_ROLE, "PUBLIC"})
+        @DisplayName("Should grant and revoke on the role with the exact name, also for upper-case letters and a role named PUBLIC")
+        void grantToRoleWithExactName(String roleName) {
             // given
             var clusterConnectionMain = given.one()
                     .clusterConnection()
@@ -3165,9 +4129,20 @@ class GrantReconcilerTest {
             var mainDatabaseName = clusterConnectionMain.getSpec().getDatabase();
             var table = dsl().render(quotedName(schemaName, "test_table"));
 
-            createRoleAndLowerCaseTwin(clusterConnectionMain, mainDatabaseName, EXACT_ROLE);
+            // A role `public` cannot exist, so the role `PUBLIC` has no lower-case twin.
+            var twinName = roleName.toLowerCase(Locale.ROOT);
+            var hasTwin = !twinName.equals(PUBLIC_ROLE);
+
+            if (hasTwin) {
+                createRoleAndLowerCaseTwin(clusterConnectionMain, mainDatabaseName, roleName);
+            } else {
+                execute(clusterConnectionMain, mainDatabaseName, "drop role if exists {0}", quotedName(roleName));
+                execute(clusterConnectionMain, mainDatabaseName, "create role {0}", quotedName(roleName));
+            }
             createTable(clusterConnectionDb, databaseName, schemaName, "test_table");
-            execute(clusterConnectionDb, databaseName, "grant select on {0} to {1}", quotedName(schemaName, "test_table"), quotedName(EXACT_ROLE_TWIN));
+            if (hasTwin) {
+                execute(clusterConnectionDb, databaseName, "grant select on {0} to {1}", quotedName(schemaName, "test_table"), quotedName(twinName));
+            }
 
             // when
             var grant = given.one()
@@ -3175,7 +4150,7 @@ class GrantReconcilerTest {
                     .withClusterConnectionName(clusterConnectionDb.getMetadata().getName())
                     .withDatabase(databaseName)
                     .withSchema(schemaName)
-                    .withRole(EXACT_ROLE)
+                    .withRole(roleName)
                     .withObjectType(TABLE)
                     .withObjects("test_table")
                     .withPrivileges(SELECT)
@@ -3183,20 +4158,33 @@ class GrantReconcilerTest {
 
             // then
             assertThat(grant.getStatus().getPhase()).isEqualTo(CRPhase.READY);
-            assertThat(roleHasPrivilege(clusterConnectionDb, databaseName, "has_table_privilege({0}, {1}, 'SELECT')", EXACT_ROLE, table)).isTrue();
+            assertThat(roleHasPrivilege(clusterConnectionDb, databaseName, "has_table_privilege({0}, {1}, 'SELECT')", roleName, table)).isTrue();
+            assertThat(roleHasPrivilege(clusterConnectionDb, databaseName, "has_table_privilege({0}, {1}, 'SELECT')", PUBLIC_ROLE, table)).isFalse();
 
-            // when
+            // when: privileges change to none
+            var initialGeneration = grant.getStatus().getObservedGeneration();
+
+            grant.getSpec().setPrivileges(List.of());
+
+            applyGrant(
+                    grant,
+                    g -> g.getStatus().getObservedGeneration() >= initialGeneration + 1
+            );
+
+            // then
+            assertThat(roleHasPrivilege(clusterConnectionDb, databaseName, "has_table_privilege({0}, {1}, 'SELECT')", roleName, table)).isFalse();
+
+            // cleanup
             kubernetesClient.resources(Grant.class)
                     .resource(grant)
                     .withTimeout(5, TimeUnit.SECONDS)
                     .delete();
-
-            // then
-            assertThat(roleHasPrivilege(clusterConnectionDb, databaseName, "has_table_privilege({0}, {1}, 'SELECT')", EXACT_ROLE, table)).isFalse();
-
-            // cleanup
             deleteTable(clusterConnectionDb, databaseName, schemaName, "test_table");
-            dropRoleAndLowerCaseTwin(clusterConnectionMain, mainDatabaseName, EXACT_ROLE);
+            if (hasTwin) {
+                dropRoleAndLowerCaseTwin(clusterConnectionMain, mainDatabaseName, roleName);
+            } else {
+                execute(clusterConnectionMain, mainDatabaseName, "drop role {0}", quotedName(roleName));
+            }
         }
 
         @ParameterizedTest
@@ -3760,6 +4748,27 @@ class GrantReconcilerTest {
         return "\"%s\".%s".formatted(schemaName, signature);
     }
 
+    /// A [DSLContext] without a connection, to render names as SQL.
+    private static DSLContext dsl() {
+        return using(SQLDialect.POSTGRES);
+    }
+
+    private void assertThatTableHasNoAcl(
+            ClusterConnection clusterConnection,
+            String databaseName,
+            String schemaName,
+            String tableName
+    ) {
+        try (var dsl = postgreSQLContextFactory.getDSLContext(clusterConnection, databaseName)) {
+            var hasNoAcl = dsl.fetchValue(
+                    "select relacl is null from pg_catalog.pg_class where oid = {0}::regclass",
+                    val(dsl.render(quotedName(schemaName, tableName)))
+            );
+
+            assertThat(hasNoAcl).isEqualTo(true);
+        }
+    }
+
     /// Creates the role with the exact name and a role with the same name in lower case, so that a lookup that folds the
     /// name finds the wrong role instead of failing.
     private void createRoleAndLowerCaseTwin(
@@ -3784,6 +4793,7 @@ class GrantReconcilerTest {
 
     /// Whether the role holds the privilege, as PostgreSQL itself reports it with a `has_*_privilege` function,
     /// independent of the ACL reader of [GrantService]. The role name `{0}` and the object `{1}` are bind values.
+    /// The role name `public` means `PUBLIC`, every other name is the exact role name.
     private boolean roleHasPrivilege(
             ClusterConnection clusterConnection,
             String databaseName,
@@ -3797,11 +4807,6 @@ class GrantReconcilerTest {
                     true
             );
         }
-    }
-
-    /// A [DSLContext] without a connection, to render names as SQL.
-    private static DSLContext dsl() {
-        return using(SQLDialect.POSTGRES);
     }
 
     /// Whether the ACL of the type has an entry for the role, read from `pg_type` independent of the type filter of

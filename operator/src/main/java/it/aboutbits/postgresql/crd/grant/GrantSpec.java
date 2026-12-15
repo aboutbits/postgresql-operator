@@ -42,6 +42,7 @@ public class GrantSpec {
     private String database = "";
 
     /// The name of the role to grant privileges on.
+    /// The value `public` (lower-case) means the PostgreSQL pseudo-role `PUBLIC`, which means all roles.
     @Required
     @ValidationRule(
             value = "self == oldSelf",
@@ -102,6 +103,7 @@ public class GrantSpec {
 
     /// The privileges to grant on the PostgreSQL objects.
     /// The Operator also validates if the objectType supports the privileges.
+    /// An empty list means that the role has no privileges on the objects, so the Operator revokes all of them.
     ///
     /// There are different kinds of privileges:
     /// - `select`
@@ -119,9 +121,5 @@ public class GrantSpec {
     /// - `maintain`
     @Required
     @JsonFormat(with = JsonFormat.Feature.ACCEPT_CASE_INSENSITIVE_VALUES)
-    @ValidationRule(
-            value = "self.size() > 0",
-            message = "The Grant privileges must not be empty. The Operator currently does not support revoking all privileges from existing roles (e.g. public user) by specifying an empty array."
-    )
     private List<Privilege> privileges = new ArrayList<>();
 }

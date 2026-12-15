@@ -8,11 +8,11 @@ The `Grant` Custom Resource Definition (CRD) is responsible for managing privile
 |--------------|-----------------|--------------------------------------------------------------------------------------------------------------------------------------------|-------------|---------|
 | `clusterRef` | `ResourceRef`   | Reference to the `ClusterConnection` to use.                                                                                               | Yes         | Yes     |
 | `database`   | `string`        | The database containing the objects.                                                                                                       | Yes         | No      |
-| `role`       | `string`        | The role to which privileges are granted.                                                                                                  | Yes         | No      |
+| `role`       | `string`        | The role to which privileges are granted. `public` means all roles, see [PUBLIC](#public).                                                 | Yes         | No      |
 | `schema`     | `string`        | The schema containing the objects. Required, unless `objectType` is `database`.                                                            | Conditional | No      |
 | `objectType` | `string`        | The type of object.                                                                                                                        | Yes         | No      |
 | `objects`    | `array[string]` | List of object names. If empty, all objects of this `objectType` will be granted. Required, unless `objectType` is `database` or `schema`. | Conditional | Yes     |
-| `privileges` | `array[string]` | List of privileges to grant.                                                                                                               | Yes         | Yes     |
+| `privileges` | `array[string]` | List of privileges to grant. An empty list revokes all privileges of the role on the objects.                                              | Yes         | Yes     |
 
 ### Object Types
 
@@ -78,6 +78,57 @@ The operator does not manage the privileges of a role on the objects that it own
 It never revokes them, also not on delete, and it does not grant them one by one.
 The status message of the `Grant` names the owned objects.
 If `objects` is empty, the statement `grant ... on all ... in schema` for tables, sequences and routines also covers the owned objects.
+
+### PUBLIC
+
+The value `public` in `role` means the PostgreSQL pseudo-role `PUBLIC`, which means all roles.
+
+PostgreSQL gives some privileges to `PUBLIC` on each new object (the built-in default privileges):
+
+- `connect` and `temporary` on databases
+- `execute` on routines
+- `usage` on types
+
+Thus a `Grant` with `execute` on a routine has no effect in practice, until `PUBLIC` loses the privilege.
+To revoke a built-in privilege, use a `Grant` for `public` with an empty `privileges` list:
+
+```yaml
+apiVersion: postgresql.aboutbits.it/v1
+kind: Grant
+metadata:
+  name: revoke-execute-from-public
+spec:
+  clusterRef:
+    name: my-postgres-connection
+  database: my_database
+  role: public
+  objectType: routine
+  schema: public
+  objects: []
+  privileges: []
+```
+
+Only the owner of an object, a superuser, or a role that inherits the owner's privileges can revoke a built-in privilege of `PUBLIC`.
+If the admin role cannot, the `Grant` goes to the error status, see [Admin privileges](cluster-connection.md#admin-privileges).
+
+The initial privileges of an object (as in `pg_init_privs`, for example `usage` of `PUBLIC` on the schema `public`) count as built-in privileges too.
+The operator revokes a built-in privilege of `PUBLIC` only on the objects that the `Grant` lists, or on all objects when `objects` is empty.
+It never revokes a built-in privilege of `PUBLIC` on an unlisted object or on delete:
+
+- A `Grant` for `public` with `objects: [calc]` sets exactly its `privileges` on `calc`.
+  On the other routines of the schema, it revokes only the privileges beyond the built-in ones, so `PUBLIC` keeps `execute` there.
+- Deleting a `Grant` for `public` revokes only the privileges beyond the built-in ones.
+  For example, it revokes `select` on a table, but `PUBLIC` keeps `connect` and `temporary` on the database, `execute` on routines and `usage` on types.
+- Deleting a `Grant` does not grant back a built-in privilege that the `Grant` revoked.
+  To restore it, create a `Grant` for `public` with this privilege.
+
+New routines and types also get the built-in privileges.
+To revoke them on new objects too, use a global [`DefaultPrivilege`](default-privilege.md#public) for `public`.
+
+> [!WARNING]
+> A `Grant` manages all privileges of its role on the objects of its `objectType` in its schema, not only on the listed `objects`.
+> The operator revokes the privileges of the role on all other objects of that `objectType` in the schema.
+> For `public`, it revokes there only the privileges beyond the built-in ones.
 
 ### Applied Privileges
 

@@ -22,6 +22,8 @@ import java.util.Set;
 import java.util.function.Function;
 import java.util.stream.Collectors;
 
+import static it.aboutbits.postgresql.core.SQLUtil.isPublicRole;
+
 @Slf4j
 @RequiredArgsConstructor
 @NullMarked
@@ -196,13 +198,16 @@ public class DefaultPrivilegeReconciler
                     return;
                 }
 
-                var currentDefaultPrivileges = defaultPrivilegeService.determineCurrentDefaultPrivileges(tx, spec);
+                var privilegesToRevoke = revocableDefaultPrivileges(
+                        spec,
+                        defaultPrivilegeService.determineCurrentDefaultPrivileges(tx, spec)
+                );
 
-                if (!currentDefaultPrivileges.isEmpty()) {
+                if (!privilegesToRevoke.isEmpty()) {
                     defaultPrivilegeService.revoke(
                             tx,
                             spec,
-                            currentDefaultPrivileges
+                            privilegesToRevoke
                     );
                 }
             });
@@ -316,6 +321,24 @@ public class DefaultPrivilegeReconciler
                 .setMessage(null);
 
         return UpdateControl.patchStatus(resource);
+    }
+
+    /// The default privileges that the delete revokes. For a global [DefaultPrivilege] for `public`, these are the
+    /// current default privileges without the built-in ones of `PUBLIC`, which the delete never revokes. An entry of a
+    /// schema has no built-in default privileges, so its delete revokes all of them.
+    private static Set<Privilege> revocableDefaultPrivileges(
+            DefaultPrivilegeSpec spec,
+            Set<Privilege> currentPrivileges
+    ) {
+        if (spec.getSchema() != null || !isPublicRole(spec.getRole())) {
+            return currentPrivileges;
+        }
+
+        var builtInPrivileges = spec.getObjectType().builtInPublicPrivileges();
+
+        return currentPrivileges.stream()
+                .filter(privilege -> !builtInPrivileges.contains(privilege))
+                .collect(Collectors.toUnmodifiableSet());
     }
 
     private static boolean isOwnerItself(DefaultPrivilegeSpec spec) {

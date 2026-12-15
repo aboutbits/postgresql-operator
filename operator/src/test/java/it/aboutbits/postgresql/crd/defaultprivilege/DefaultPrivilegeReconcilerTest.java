@@ -14,6 +14,7 @@ import it.aboutbits.postgresql.core.Privilege;
 import it.aboutbits.postgresql.crd.clusterconnection.ClusterConnection;
 import lombok.RequiredArgsConstructor;
 import org.eclipse.microprofile.config.ConfigProvider;
+import org.jooq.Name;
 import org.jooq.QueryPart;
 import org.jspecify.annotations.NullMarked;
 import org.junit.jupiter.api.BeforeEach;
@@ -39,6 +40,7 @@ import static it.aboutbits.postgresql.core.Privilege.MAINTAIN;
 import static it.aboutbits.postgresql.core.Privilege.SELECT;
 import static it.aboutbits.postgresql.core.Privilege.USAGE;
 import static it.aboutbits.postgresql.core.ReclaimPolicy.DELETE;
+import static it.aboutbits.postgresql.core.SQLUtil.PUBLIC_ROLE;
 import static it.aboutbits.postgresql.crd.defaultprivilege.DefaultPrivilegeObjectType.ROUTINE;
 import static it.aboutbits.postgresql.crd.defaultprivilege.DefaultPrivilegeObjectType.SCHEMA;
 import static it.aboutbits.postgresql.crd.defaultprivilege.DefaultPrivilegeObjectType.SEQUENCE;
@@ -46,6 +48,7 @@ import static it.aboutbits.postgresql.crd.defaultprivilege.DefaultPrivilegeObjec
 import static it.aboutbits.postgresql.crd.defaultprivilege.DefaultPrivilegeObjectType.TYPE;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatExceptionOfType;
+import static org.assertj.core.api.Assertions.assertThatNoException;
 import static org.jooq.impl.DSL.quotedName;
 import static org.jooq.impl.DSL.val;
 
@@ -123,6 +126,42 @@ class DefaultPrivilegeReconcilerTest {
                 ).withMessageContaining("The DefaultPrivilege owner must not be empty.");
             }
 
+            @Test
+            @DisplayName("Should fail when the owner is public, as PUBLIC cannot own default privileges (CEL rule)")
+            void failWhenOwnerIsPublic() {
+                // then
+                assertThatExceptionOfType(KubernetesClientException.class).isThrownBy(() ->
+                        // given / when
+                        given.one()
+                                .defaultPrivilege()
+                                .withOwner(PUBLIC_ROLE)
+                                .withObjectType(SCHEMA)
+                                .withPrivileges(USAGE)
+                                .apply()
+                ).withMessageContaining("The DefaultPrivilege owner cannot be public, as PUBLIC cannot own default privileges.");
+            }
+
+            @Test
+            @DisplayName("Should accept the owner PUBLIC, as only the lower-case name public means the pseudo-role")
+            void acceptWhenOwnerIsUpperCasePublic() {
+                // given / when
+                var defaultPrivilege = given.one()
+                        .defaultPrivilege()
+                        .withOwner("PUBLIC")
+                        .withObjectType(SCHEMA)
+                        .withPrivileges(USAGE)
+                        .returnFirst();
+
+                // then
+                assertThat(defaultPrivilege.getSpec().getOwner()).isEqualTo("PUBLIC");
+
+                // cleanup
+                kubernetesClient.resources(DefaultPrivilege.class)
+                        .resource(defaultPrivilege)
+                        .withTimeout(5, TimeUnit.SECONDS)
+                        .delete();
+            }
+
             @ParameterizedTest
             @BlankSource
             @DisplayName("Should fail when the schema is a blank or empty String (CEL rule)")
@@ -142,17 +181,17 @@ class DefaultPrivilegeReconcilerTest {
             }
 
             @Test
-            @DisplayName("Should fail when the privileges are an empty List (CEL rule)")
-            void failWhenPrivilegesAreAnEmptyList() {
+            @DisplayName("Should accept an empty privileges list, which revokes all default privileges of the role")
+            void acceptWhenPrivilegesAreAnEmptyList() {
                 // then
-                assertThatExceptionOfType(KubernetesClientException.class).isThrownBy(() ->
+                assertThatNoException().isThrownBy(() ->
                         // given / when
                         given.one()
                                 .defaultPrivilege()
                                 .withObjectType(SCHEMA)
                                 .withPrivileges(List.of())
                                 .apply()
-                ).withMessageContaining("The DefaultPrivilege privileges must not be empty.");
+                );
             }
         }
 
@@ -244,6 +283,51 @@ class DefaultPrivilegeReconcilerTest {
                             .withName(item.getMetadata().getName())
                             .patch(item);
                 }).withMessageContaining("The DefaultPrivilege schema is immutable.");
+            }
+
+            @Test
+            @DisplayName("Should fail when the schema is removed (CEL rule)")
+            void failWhenSchemaIsRemoved() {
+                // given
+                var item = given.one()
+                        .defaultPrivilege()
+                        .withObjectType(TABLE)
+                        .withPrivileges(SELECT)
+                        .returnFirst();
+
+                // then
+                assertThatExceptionOfType(KubernetesClientException.class).isThrownBy(() -> {
+                    // when
+                    item.getSpec().setSchema(null);
+
+                    kubernetesClient.resources(DefaultPrivilege.class)
+                            .inNamespace(item.getMetadata().getNamespace())
+                            .withName(item.getMetadata().getName())
+                            .patch(item);
+                }).withMessageContaining("It cannot be added or removed");
+            }
+
+            @Test
+            @DisplayName("Should fail when a schema is added to a global DefaultPrivilege (CEL rule)")
+            void failWhenSchemaIsAdded() {
+                // given
+                var item = given.one()
+                        .defaultPrivilege()
+                        .withObjectType(TABLE)
+                        .withoutSchema()
+                        .withPrivileges(SELECT)
+                        .returnFirst();
+
+                // then
+                assertThatExceptionOfType(KubernetesClientException.class).isThrownBy(() -> {
+                    // when
+                    item.getSpec().setSchema("new-schema");
+
+                    kubernetesClient.resources(DefaultPrivilege.class)
+                            .inNamespace(item.getMetadata().getNamespace())
+                            .withName(item.getMetadata().getName())
+                            .patch(item);
+                }).withMessageContaining("It cannot be added or removed");
             }
 
             @Test
@@ -814,6 +898,492 @@ class DefaultPrivilegeReconcilerTest {
     }
 
     @Nested
+    class GlobalAndPublicTests {
+        @Test
+        @DisplayName("Should revoke the built-in global default EXECUTE of public on new routines, and not grant it back on delete")
+        void revokeGlobalDefaultPrivilegeFromPublicOnRoutines() {
+            // given
+            var clusterConnectionMain = given.one()
+                    .clusterConnection()
+                    .returnFirst();
+
+            var database = given.one()
+                    .database()
+                    .withClusterConnectionName(clusterConnectionMain.getMetadata().getName())
+                    .withReclaimPolicy(DELETE)
+                    .returnFirst();
+
+            var clusterConnectionDb = given.one()
+                    .clusterConnection()
+                    .withDatabase(database.getSpec().getName())
+                    .returnFirst();
+
+            var owner = given.one()
+                    .role()
+                    .withClusterConnectionName(clusterConnectionDb.getMetadata().getName())
+                    .returnFirst()
+                    .getSpec()
+                    .getName();
+
+            var databaseName = database.getSpec().getName();
+            var ownerSchema = quotedName("test_owner_schema");
+
+            var defaultPrivilegeName = "test-default-privilege-public-revoked";
+            var defaultPrivileges = kubernetesClient.resources(DefaultPrivilege.class)
+                    .withName(defaultPrivilegeName);
+
+            // The global entry stays when an assertion fails, so the finally restores it
+            try {
+                // when
+                var defaultPrivilege = given.one()
+                        .defaultPrivilege()
+                        .withName(defaultPrivilegeName)
+                        .withClusterConnectionName(clusterConnectionDb.getMetadata().getName())
+                        .withDatabase(database.getSpec().getName())
+                        .withOwner(owner)
+                        .withoutSchema()
+                        .withRole(PUBLIC_ROLE)
+                        .withObjectType(ROUTINE)
+                        .withPrivileges(List.of())
+                        .returnFirst();
+
+                // then
+                assertThat(defaultPrivilege.getStatus().getPhase()).isEqualTo(CRPhase.READY);
+
+                assertThatNoDefaultPrivileges(
+                        clusterConnectionDb,
+                        defaultPrivilege
+                );
+
+                execute(clusterConnectionDb, databaseName, "create schema {0} authorization {1}", ownerSchema, quotedName(owner));
+                createRoutineAsOwner(clusterConnectionDb, databaseName, owner, ownerSchema, "created_after_reconcile");
+
+                assertThat(publicHasExecute(clusterConnectionDb, databaseName, "\"test_owner_schema\".created_after_reconcile()")).isFalse();
+
+                // when: DefaultPrivilege CR instance delete
+                kubernetesClient.resources(DefaultPrivilege.class)
+                        .resource(defaultPrivilege)
+                        .withTimeout(5, TimeUnit.SECONDS)
+                        .delete();
+
+                // then: a delete never restores the built-in default privileges
+                assertThatNoDefaultPrivileges(
+                        clusterConnectionDb,
+                        defaultPrivilege
+                );
+
+                createRoutineAsOwner(clusterConnectionDb, databaseName, owner, ownerSchema, "created_after_delete");
+
+                assertThat(publicHasExecute(clusterConnectionDb, databaseName, "\"test_owner_schema\".created_after_delete()")).isFalse();
+            } finally {
+                // cleanup: delete the DefaultPrivilege, drop the schema and restore the built-in default privilege, else
+                // PostgreSQL cannot drop the owner role
+                defaultPrivileges
+                        .withTimeout(5, TimeUnit.SECONDS)
+                        .delete();
+                execute(clusterConnectionDb, databaseName, "drop schema if exists {0} cascade", ownerSchema);
+                execute(clusterConnectionDb, databaseName, "alter default privileges for role {0} grant execute on routines to public", quotedName(owner));
+            }
+        }
+
+        @Test
+        @DisplayName("Should read the built-in global default USAGE of public on new types, and keep it when the DefaultPrivilege is deleted")
+        void readAndKeepBuiltInGlobalDefaultPrivilegeOfPublicOnTypes() {
+            // given
+            var clusterConnectionMain = given.one()
+                    .clusterConnection()
+                    .returnFirst();
+
+            var database = given.one()
+                    .database()
+                    .withClusterConnectionName(clusterConnectionMain.getMetadata().getName())
+                    .withReclaimPolicy(DELETE)
+                    .returnFirst();
+
+            var clusterConnectionDb = given.one()
+                    .clusterConnection()
+                    .withDatabase(database.getSpec().getName())
+                    .returnFirst();
+
+            var owner = given.one()
+                    .role()
+                    .withClusterConnectionName(clusterConnectionDb.getMetadata().getName())
+                    .returnFirst()
+                    .getSpec()
+                    .getName();
+
+            var databaseName = database.getSpec().getName();
+            var ownerSchema = quotedName("test_owner_schema");
+
+            var defaultPrivilegeName = "test-default-privilege-public-types";
+            var defaultPrivileges = kubernetesClient.resources(DefaultPrivilege.class)
+                    .withName(defaultPrivilegeName);
+
+            // The global entry stays when an assertion fails, so the finally restores it
+            try {
+                // when
+                var defaultPrivilege = given.one()
+                        .defaultPrivilege()
+                        .withName(defaultPrivilegeName)
+                        .withClusterConnectionName(clusterConnectionDb.getMetadata().getName())
+                        .withDatabase(database.getSpec().getName())
+                        .withOwner(owner)
+                        .withoutSchema()
+                        .withRole(PUBLIC_ROLE)
+                        .withObjectType(TYPE)
+                        .withPrivileges(USAGE)
+                        .returnFirst();
+
+                // then: the built-in default privilege already matches, so nothing changes
+                assertThat(defaultPrivilege.getStatus().getPhase()).isEqualTo(CRPhase.READY);
+
+                assertThatDefaultPrivileges(
+                        clusterConnectionDb,
+                        defaultPrivilege,
+                        Set.of(USAGE)
+                );
+
+                execute(clusterConnectionDb, databaseName, "create schema {0} authorization {1}", ownerSchema, quotedName(owner));
+                createTypeAsOwner(clusterConnectionDb, databaseName, owner, ownerSchema, "created_before_delete");
+
+                assertThat(publicHasTypeUsage(clusterConnectionDb, databaseName, "\"test_owner_schema\".created_before_delete")).isTrue();
+
+                // when: DefaultPrivilege CR instance delete
+                kubernetesClient.resources(DefaultPrivilege.class)
+                        .resource(defaultPrivilege)
+                        .withTimeout(5, TimeUnit.SECONDS)
+                        .delete();
+
+                // then: the delete never revokes a built-in default privilege of public
+                assertThatDefaultPrivileges(
+                        clusterConnectionDb,
+                        defaultPrivilege,
+                        Set.of(USAGE)
+                );
+
+                createTypeAsOwner(clusterConnectionDb, databaseName, owner, ownerSchema, "created_after_delete");
+
+                assertThat(publicHasTypeUsage(clusterConnectionDb, databaseName, "\"test_owner_schema\".created_after_delete")).isTrue();
+            } finally {
+                // cleanup: delete the DefaultPrivilege, drop the schema and restore the built-in default privilege, else
+                // PostgreSQL cannot drop the owner role
+                defaultPrivileges
+                        .withTimeout(5, TimeUnit.SECONDS)
+                        .delete();
+                execute(clusterConnectionDb, databaseName, "drop schema if exists {0} cascade", ownerSchema);
+                execute(clusterConnectionDb, databaseName, "alter default privileges for role {0} grant usage on types to public", quotedName(owner));
+            }
+        }
+
+        @Test
+        @DisplayName("Should grant and revoke global default privileges of a role on tables")
+        void globalDefaultPrivilegeOnTables() {
+            // given
+            var clusterConnectionMain = given.one()
+                    .clusterConnection()
+                    .returnFirst();
+
+            var database = given.one()
+                    .database()
+                    .withClusterConnectionName(clusterConnectionMain.getMetadata().getName())
+                    .withReclaimPolicy(DELETE)
+                    .returnFirst();
+
+            var clusterConnectionDb = given.one()
+                    .clusterConnection()
+                    .withDatabase(database.getSpec().getName())
+                    .returnFirst();
+
+            var role = given.one()
+                    .role()
+                    .withClusterConnectionName(clusterConnectionMain.getMetadata().getName())
+                    .returnFirst();
+
+            // when
+            var defaultPrivilege = given.one()
+                    .defaultPrivilege()
+                    .withClusterConnectionName(clusterConnectionDb.getMetadata().getName())
+                    .withDatabase(database.getSpec().getName())
+                    .withoutSchema()
+                    .withRole(role.getSpec().getName())
+                    .withObjectType(TABLE)
+                    .withPrivileges(SELECT)
+                    .returnFirst();
+
+            // then
+            assertThat(defaultPrivilege.getStatus().getPhase()).isEqualTo(CRPhase.READY);
+
+            assertThatDefaultPrivileges(
+                    clusterConnectionDb,
+                    defaultPrivilege,
+                    Set.of(SELECT)
+            );
+
+            // when: DefaultPrivilege CR instance delete
+            kubernetesClient.resources(DefaultPrivilege.class)
+                    .resource(defaultPrivilege)
+                    .withTimeout(5, TimeUnit.SECONDS)
+                    .delete();
+
+            // then
+            assertThatNoDefaultPrivileges(
+                    clusterConnectionDb,
+                    defaultPrivilege
+            );
+        }
+
+        @Test
+        @DisplayName("Should revoke the global default SELECT of public on tables on delete, as tables have no built-in default privileges of public")
+        void globalDefaultPrivilegeOfPublicOnTablesRevokedOnDelete() {
+            // given
+            var clusterConnectionMain = given.one()
+                    .clusterConnection()
+                    .returnFirst();
+
+            var database = given.one()
+                    .database()
+                    .withClusterConnectionName(clusterConnectionMain.getMetadata().getName())
+                    .withReclaimPolicy(DELETE)
+                    .returnFirst();
+
+            var clusterConnectionDb = given.one()
+                    .clusterConnection()
+                    .withDatabase(database.getSpec().getName())
+                    .returnFirst();
+
+            var defaultPrivilegeName = "test-default-privilege-public-tables";
+            var defaultPrivileges = kubernetesClient.resources(DefaultPrivilege.class)
+                    .withName(defaultPrivilegeName);
+
+            try {
+                // when
+                var defaultPrivilege = given.one()
+                        .defaultPrivilege()
+                        .withName(defaultPrivilegeName)
+                        .withClusterConnectionName(clusterConnectionDb.getMetadata().getName())
+                        .withDatabase(database.getSpec().getName())
+                        .withoutSchema()
+                        .withRole(PUBLIC_ROLE)
+                        .withObjectType(TABLE)
+                        .withPrivileges(SELECT)
+                        .returnFirst();
+
+                // then
+                assertThat(defaultPrivilege.getStatus().getPhase()).isEqualTo(CRPhase.READY);
+
+                assertThatDefaultPrivileges(
+                        clusterConnectionDb,
+                        defaultPrivilege,
+                        Set.of(SELECT)
+                );
+
+                // when: DefaultPrivilege CR instance delete
+                defaultPrivileges
+                        .withTimeout(5, TimeUnit.SECONDS)
+                        .delete();
+
+                // then
+                assertThatNoDefaultPrivileges(
+                        clusterConnectionDb,
+                        defaultPrivilege
+                );
+            } finally {
+                // cleanup
+                defaultPrivileges
+                        .withTimeout(5, TimeUnit.SECONDS)
+                        .delete();
+            }
+        }
+
+        @Test
+        @DisplayName("Should grant the built-in global default EXECUTE back to public after a revoke, and keep it on delete")
+        void grantGlobalDefaultPrivilegeBackToPublicOnRoutines() {
+            // given
+            var clusterConnectionMain = given.one()
+                    .clusterConnection()
+                    .returnFirst();
+
+            var database = given.one()
+                    .database()
+                    .withClusterConnectionName(clusterConnectionMain.getMetadata().getName())
+                    .withReclaimPolicy(DELETE)
+                    .returnFirst();
+
+            var clusterConnectionDb = given.one()
+                    .clusterConnection()
+                    .withDatabase(database.getSpec().getName())
+                    .returnFirst();
+
+            var owner = given.one()
+                    .role()
+                    .withClusterConnectionName(clusterConnectionDb.getMetadata().getName())
+                    .returnFirst()
+                    .getSpec()
+                    .getName();
+
+            var databaseName = database.getSpec().getName();
+            var ownerSchema = quotedName("test_owner_schema");
+
+            var defaultPrivilegeName = "test-default-privilege-public-back";
+            var defaultPrivileges = kubernetesClient.resources(DefaultPrivilege.class)
+                    .withName(defaultPrivilegeName);
+
+            // The global entry stays when an assertion fails, so the finally restores it
+            try {
+                var defaultPrivilege = given.one()
+                        .defaultPrivilege()
+                        .withName(defaultPrivilegeName)
+                        .withClusterConnectionName(clusterConnectionDb.getMetadata().getName())
+                        .withDatabase(database.getSpec().getName())
+                        .withOwner(owner)
+                        .withoutSchema()
+                        .withRole(PUBLIC_ROLE)
+                        .withObjectType(ROUTINE)
+                        .withPrivileges(List.of())
+                        .returnFirst();
+
+                execute(clusterConnectionDb, databaseName, "create schema {0} authorization {1}", ownerSchema, quotedName(owner));
+                createRoutineAsOwner(clusterConnectionDb, databaseName, owner, ownerSchema, "created_while_revoked");
+
+                assertThat(publicHasExecute(clusterConnectionDb, databaseName, "\"test_owner_schema\".created_while_revoked()")).isFalse();
+
+                // when: the privileges change back to the built-in EXECUTE
+                var initialGeneration = defaultPrivilege.getStatus().getObservedGeneration();
+
+                defaultPrivilege.getSpec().setPrivileges(List.of(EXECUTE));
+
+                var updatedDefaultPrivilege = applyDefaultPrivilege(
+                        defaultPrivilege,
+                        dp -> dp.getStatus().getObservedGeneration() >= initialGeneration + 1
+                );
+
+                // then
+                assertThat(updatedDefaultPrivilege.getStatus().getPhase()).isEqualTo(CRPhase.READY);
+
+                createRoutineAsOwner(clusterConnectionDb, databaseName, owner, ownerSchema, "created_after_restore");
+
+                assertThat(publicHasExecute(clusterConnectionDb, databaseName, "\"test_owner_schema\".created_after_restore()")).isTrue();
+
+                // when
+                kubernetesClient.resources(DefaultPrivilege.class)
+                        .resource(updatedDefaultPrivilege)
+                        .withTimeout(5, TimeUnit.SECONDS)
+                        .delete();
+
+                // then: the delete never revokes a built-in default privilege of public
+                createRoutineAsOwner(clusterConnectionDb, databaseName, owner, ownerSchema, "created_after_delete");
+
+                assertThat(publicHasExecute(clusterConnectionDb, databaseName, "\"test_owner_schema\".created_after_delete()")).isTrue();
+            } finally {
+                // cleanup: delete the DefaultPrivilege, drop the schema and restore the built-in default privilege, else
+                // PostgreSQL cannot drop the owner role
+                defaultPrivileges
+                        .withTimeout(5, TimeUnit.SECONDS)
+                        .delete();
+                execute(clusterConnectionDb, databaseName, "drop schema if exists {0} cascade", ownerSchema);
+                execute(clusterConnectionDb, databaseName, "alter default privileges for role {0} grant execute on routines to public", quotedName(owner));
+            }
+        }
+
+        @Test
+        @DisplayName("Should give public EXECUTE on the new routines of a schema with a schema DefaultPrivilege, while a global one revokes it, and revoke it on delete")
+        void schemaDefaultPrivilegeForPublicNextToGlobalRevoke() {
+            // given
+            var clusterConnectionMain = given.one()
+                    .clusterConnection()
+                    .returnFirst();
+
+            var database = given.one()
+                    .database()
+                    .withClusterConnectionName(clusterConnectionMain.getMetadata().getName())
+                    .withReclaimPolicy(DELETE)
+                    .returnFirst();
+
+            var clusterConnectionDb = given.one()
+                    .clusterConnection()
+                    .withDatabase(database.getSpec().getName())
+                    .returnFirst();
+
+            var owner = given.one()
+                    .role()
+                    .withClusterConnectionName(clusterConnectionDb.getMetadata().getName())
+                    .returnFirst()
+                    .getSpec()
+                    .getName();
+
+            var databaseName = database.getSpec().getName();
+            var grantedSchema = quotedName("test_granted_schema");
+            var otherSchema = quotedName("test_other_schema");
+
+            var globalDefaultPrivilegeName = "test-default-privilege-public-global";
+            var globalDefaultPrivileges = kubernetesClient.resources(DefaultPrivilege.class)
+                    .withName(globalDefaultPrivilegeName);
+
+            // The global entry stays when an assertion fails, so the finally restores it
+            try {
+                var globalDefaultPrivilege = given.one()
+                        .defaultPrivilege()
+                        .withName(globalDefaultPrivilegeName)
+                        .withClusterConnectionName(clusterConnectionDb.getMetadata().getName())
+                        .withDatabase(database.getSpec().getName())
+                        .withOwner(owner)
+                        .withoutSchema()
+                        .withRole(PUBLIC_ROLE)
+                        .withObjectType(ROUTINE)
+                        .withPrivileges(List.of())
+                        .returnFirst();
+
+                execute(clusterConnectionDb, databaseName, "create schema {0} authorization {1}", grantedSchema, quotedName(owner));
+                execute(clusterConnectionDb, databaseName, "create schema {0} authorization {1}", otherSchema, quotedName(owner));
+
+                // when
+                var schemaDefaultPrivilege = given.one()
+                        .defaultPrivilege()
+                        .withClusterConnectionName(clusterConnectionDb.getMetadata().getName())
+                        .withDatabase(databaseName)
+                        .withOwner(owner)
+                        .withSchema("test_granted_schema")
+                        .withRole(PUBLIC_ROLE)
+                        .withObjectType(ROUTINE)
+                        .withPrivileges(EXECUTE)
+                        .returnFirst();
+
+                // then: a schema entry has no built-in EXECUTE, so the operator must grant it
+                assertThat(globalDefaultPrivilege.getStatus().getPhase()).isEqualTo(CRPhase.READY);
+                assertThat(schemaDefaultPrivilege.getStatus().getPhase()).isEqualTo(CRPhase.READY);
+
+                createRoutineAsOwner(clusterConnectionDb, databaseName, owner, grantedSchema, "calc");
+                createRoutineAsOwner(clusterConnectionDb, databaseName, owner, otherSchema, "calc");
+
+                assertThat(publicHasExecute(clusterConnectionDb, databaseName, "\"test_granted_schema\".calc()")).isTrue();
+                assertThat(publicHasExecute(clusterConnectionDb, databaseName, "\"test_other_schema\".calc()")).isFalse();
+
+                // when
+                kubernetesClient.resources(DefaultPrivilege.class)
+                        .resource(schemaDefaultPrivilege)
+                        .withTimeout(5, TimeUnit.SECONDS)
+                        .delete();
+
+                // then: an entry of a schema has no built-in default privileges, so its delete revokes EXECUTE
+                assertThatNoDefaultPrivileges(clusterConnectionDb, schemaDefaultPrivilege);
+
+                createRoutineAsOwner(clusterConnectionDb, databaseName, owner, grantedSchema, "created_after_delete");
+
+                assertThat(publicHasExecute(clusterConnectionDb, databaseName, "\"test_granted_schema\".created_after_delete()")).isFalse();
+            } finally {
+                // cleanup: delete the global DefaultPrivilege, drop the schemas and restore the built-in default
+                // privilege, else PostgreSQL cannot drop the owner role
+                globalDefaultPrivileges
+                        .withTimeout(5, TimeUnit.SECONDS)
+                        .delete();
+                execute(clusterConnectionDb, databaseName, "drop schema if exists {0} cascade", grantedSchema);
+                execute(clusterConnectionDb, databaseName, "drop schema if exists {0} cascade", otherSchema);
+                execute(clusterConnectionDb, databaseName, "alter default privileges for role {0} grant execute on routines to public", quotedName(owner));
+            }
+        }
+    }
+
+    @Nested
     class OwnerAsRoleTests {
         @Test
         @DisplayName("Should not change the default privileges of an owner on its own new objects, also on delete")
@@ -1319,6 +1889,82 @@ class DefaultPrivilegeReconcilerTest {
     ) {
         try (var dsl = postgreSQLContextFactory.getDSLContext(clusterConnection, databaseName)) {
             dsl.execute(sql, parts);
+        }
+    }
+
+    /// Creates an enum type with the owner role as the current role, so that the default privileges of the owner apply.
+    private void createTypeAsOwner(
+            ClusterConnection clusterConnection,
+            String databaseName,
+            String owner,
+            Name schema,
+            String typeName
+    ) {
+        try (var dsl = postgreSQLContextFactory.getDSLContext(clusterConnection, databaseName)) {
+            dsl.transaction(configuration -> {
+                var tx = configuration.dsl();
+
+                tx.execute("set local role {0}", quotedName(owner));
+                tx.execute("create type {0}.{1} as enum ('a')", schema, quotedName(typeName));
+            });
+        }
+    }
+
+    /// Whether `PUBLIC` can use the type, as PostgreSQL itself reports it, independent of the reader of
+    /// [DefaultPrivilegeService].
+    private boolean publicHasTypeUsage(
+            ClusterConnection clusterConnection,
+            String databaseName,
+            String type
+    ) {
+        try (var dsl = postgreSQLContextFactory.getDSLContext(clusterConnection, databaseName)) {
+            return Objects.equals(
+                    dsl.fetchValue(
+                            "select pg_catalog.has_type_privilege('public', {0}::regtype, 'USAGE')",
+                            val(type)
+                    ),
+                    true
+            );
+        }
+    }
+
+    /// Creates a routine with the owner role as the current role, so that the default privileges of the owner apply.
+    private void createRoutineAsOwner(
+            ClusterConnection clusterConnection,
+            String databaseName,
+            String owner,
+            Name schema,
+            String routineName
+    ) {
+        try (var dsl = postgreSQLContextFactory.getDSLContext(clusterConnection, databaseName)) {
+            dsl.transaction(configuration -> {
+                var tx = configuration.dsl();
+
+                tx.execute("set local role {0}", quotedName(owner));
+                tx.execute(
+                        "create function {0}.{1}() returns integer language sql as 'select 1'",
+                        schema,
+                        quotedName(routineName)
+                );
+            });
+        }
+    }
+
+    /// Whether `PUBLIC` can execute the routine, as PostgreSQL itself reports it, independent of the reader of
+    /// [DefaultPrivilegeService].
+    private boolean publicHasExecute(
+            ClusterConnection clusterConnection,
+            String databaseName,
+            String routine
+    ) {
+        try (var dsl = postgreSQLContextFactory.getDSLContext(clusterConnection, databaseName)) {
+            return Objects.equals(
+                    dsl.fetchValue(
+                            "select pg_catalog.has_function_privilege('public', {0}::regprocedure, 'EXECUTE')",
+                            val(routine)
+                    ),
+                    true
+            );
         }
     }
 

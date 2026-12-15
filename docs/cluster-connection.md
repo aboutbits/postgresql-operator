@@ -89,7 +89,8 @@ A revoke removes only the grants of that role. A grant that another role made st
 To remove it, run the revoke as that role: run `SET ROLE <grantor>` as a superuser or as a member of that role, then the `REVOKE`.
 On PostgreSQL 16 and later, the membership needs `SET`, for example from `GRANT <grantor> TO <member> WITH SET TRUE`.
 
-Thus a non-superuser admin that does not hold the privileges with the grant option needs `INHERIT` on the owner role for every `Grant` on objects of another owner:
+Thus a non-superuser admin that does not hold the privileges with the grant option needs `INHERIT` on the owner role for every `Grant` on objects of another owner.
+A `Grant` for `public` that revokes a built-in privilege of `PUBLIC` on an object of another owner needs it too, also when the admin holds that privilege with the grant option, because only the owner is the grantor of the built-in privileges of `PUBLIC`:
 
 - On PostgreSQL 16 and later, use `GRANT <owner> TO <admin> WITH INHERIT TRUE`.
 - On PostgreSQL 15, `GRANT <owner> TO <admin>` is enough when the admin role has `INHERIT`, which is the default.
