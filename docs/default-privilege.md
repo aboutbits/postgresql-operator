@@ -18,9 +18,11 @@ The `DefaultPrivilege` Custom Resource Definition (CRD) manages default privileg
 
 Supported object types:
 
+- `routine`: functions, procedures, aggregate functions and window functions
 - `schema`
 - `sequence`
 - `table`
+- `type`: all types and domains
 
 ### Privileges
 
@@ -29,6 +31,7 @@ Supported privileges depend on the `objectType`:
 - `connect`
 - `create`
 - `delete`
+- `execute`
 - `insert`
 - `maintain`
 - `references`

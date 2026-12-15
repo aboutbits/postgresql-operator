@@ -21,6 +21,7 @@ import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Nested;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.Arguments;
 import org.junit.jupiter.params.provider.MethodSource;
 
 import java.time.OffsetDateTime;
@@ -33,13 +34,16 @@ import java.util.function.Predicate;
 import java.util.stream.Stream;
 
 import static it.aboutbits.postgresql.core.Privilege.CREATE;
+import static it.aboutbits.postgresql.core.Privilege.EXECUTE;
 import static it.aboutbits.postgresql.core.Privilege.MAINTAIN;
 import static it.aboutbits.postgresql.core.Privilege.SELECT;
 import static it.aboutbits.postgresql.core.Privilege.USAGE;
 import static it.aboutbits.postgresql.core.ReclaimPolicy.DELETE;
+import static it.aboutbits.postgresql.crd.defaultprivilege.DefaultPrivilegeObjectType.ROUTINE;
 import static it.aboutbits.postgresql.crd.defaultprivilege.DefaultPrivilegeObjectType.SCHEMA;
 import static it.aboutbits.postgresql.crd.defaultprivilege.DefaultPrivilegeObjectType.SEQUENCE;
 import static it.aboutbits.postgresql.crd.defaultprivilege.DefaultPrivilegeObjectType.TABLE;
+import static it.aboutbits.postgresql.crd.defaultprivilege.DefaultPrivilegeObjectType.TYPE;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatExceptionOfType;
 import static org.jooq.impl.DSL.quotedName;
@@ -716,6 +720,95 @@ class DefaultPrivilegeReconcilerTest {
             assertThatNoDefaultPrivileges(
                     clusterConnectionDb,
                     defaultPrivilege
+            );
+        }
+    }
+
+    @Nested
+    class RoutineAndTypeTests {
+        @ParameterizedTest
+        @MethodSource("provideObjectTypesAndPrivileges")
+        @DisplayName("Should grant and revoke default privileges on routines and types")
+        void defaultPrivilegeOnRoutineAndType(
+                DefaultPrivilegeObjectType objectType,
+                Privilege privilege
+        ) {
+            // given
+            var now = OffsetDateTime.now(ZoneOffset.UTC);
+
+            var clusterConnectionMain = given.one()
+                    .clusterConnection()
+                    .returnFirst();
+
+            var database = given.one()
+                    .database()
+                    .withClusterConnectionName(clusterConnectionMain.getMetadata().getName())
+                    .withReclaimPolicy(DELETE)
+                    .returnFirst();
+
+            var clusterConnectionDb = given.one()
+                    .clusterConnection()
+                    .withDatabase(database.getSpec().getName())
+                    .returnFirst();
+
+            var schema = given.one()
+                    .schema()
+                    .withClusterConnectionName(clusterConnectionDb.getMetadata().getName())
+                    .withDatabase(database.getSpec().getName())
+                    .withReclaimPolicy(DELETE)
+                    .returnFirst();
+
+            var role = given.one()
+                    .role()
+                    .withClusterConnectionName(clusterConnectionMain.getMetadata().getName())
+                    .returnFirst();
+
+            // when
+            var defaultPrivilege = given.one()
+                    .defaultPrivilege()
+                    .withClusterConnectionName(clusterConnectionDb.getMetadata().getName())
+                    .withDatabase(database.getSpec().getName())
+                    .withSchema(schema.getSpec().getName())
+                    .withRole(role.getSpec().getName())
+                    .withObjectType(objectType)
+                    .withPrivileges(privilege)
+                    .returnFirst();
+
+            // then
+            var expectedStatus = new CRStatus()
+                    .setName("")
+                    .updatePhase(CRPhase.READY)
+                    .setObservedGeneration(1L);
+
+            assertThatDefaultPrivilegeHasStatus(
+                    defaultPrivilege,
+                    expectedStatus,
+                    now
+            );
+
+            assertThatDefaultPrivileges(
+                    clusterConnectionDb,
+                    defaultPrivilege,
+                    Set.of(privilege)
+            );
+
+            // when: DefaultPrivilege CR instance delete
+            kubernetesClient.resources(DefaultPrivilege.class)
+                    .resource(defaultPrivilege)
+                    .withTimeout(5, TimeUnit.SECONDS)
+                    .delete();
+
+            // then
+            assertThatNoDefaultPrivileges(
+                    clusterConnectionDb,
+                    defaultPrivilege
+            );
+        }
+
+        static Stream<Arguments> provideObjectTypesAndPrivileges() {
+            return Stream.of(
+                    Arguments.of(ROUTINE, EXECUTE),
+                    Arguments.of(TYPE, USAGE)
             );
         }
     }
