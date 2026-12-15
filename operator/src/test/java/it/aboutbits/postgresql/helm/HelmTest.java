@@ -6,6 +6,7 @@ import io.fabric8.kubernetes.api.model.ConfigBuilder;
 import io.fabric8.kubernetes.api.model.LocalObjectReference;
 import io.fabric8.kubernetes.api.model.Volume;
 import io.fabric8.kubernetes.api.model.VolumeMount;
+import io.fabric8.kubernetes.api.model.apiextensions.v1.CustomResourceDefinition;
 import io.fabric8.kubernetes.api.model.apps.Deployment;
 import io.fabric8.kubernetes.client.KubernetesClient;
 import io.fabric8.kubernetes.client.utils.Serialization;
@@ -19,11 +20,13 @@ import org.junit.jupiter.api.Test;
 
 import java.io.ByteArrayInputStream;
 import java.io.IOException;
+import java.io.UncheckedIOException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.Paths;
 import java.time.Duration;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
@@ -148,15 +151,30 @@ class HelmTest {
                     .isNotBlank();
         }
 
-        // ./crds/
+        // `app.crds.enabled` installs and upgrades the CRDs, see `templates/crds.yaml`.
+        assertThat(appValues.get("crds"))
+                .isEqualTo(Map.of("enabled", true));
+
+        var crdsEnabledSchemaProperty = valuesSchema.at("/properties/%s/properties/crds/properties/enabled".formatted(
+                rootValuesAlias
+        ));
+
+        assertThat(crdsEnabledSchemaProperty.path("type").asText()).isEqualTo("boolean");
+        assertThat(crdsEnabledSchemaProperty.path("description").asText()).isNotBlank();
+
+        // ./files/crds/
+        // Helm installs `crds/` only on the first install and never upgrades it.
+        // The Gradle task `helmChart` moves the CRDs to `files/crds/`, and `templates/crds.yaml` installs them.
+        assertThat(chartPath.resolve("crds")).doesNotExist();
+
         for (var crdName : CRD_NAMES) {
-            assertThat(chartPath.resolve("crds/%ss.%s-v1.yml".formatted(
-                    crdName,
-                    CRD_GROUP
+            assertThat(chartPath.resolve("files/crds/%s-v1.yml".formatted(
+                    crdFullName(crdName)
             ))).exists();
         }
 
         // ./templates/
+        assertThat(chartPath.resolve("templates/crds.yaml")).exists();
         assertThat(chartPath.resolve("templates/clusterrole.yaml")).exists();
         assertThat(chartPath.resolve("templates/clusterrolebinding.yaml")).exists();
         assertThat(chartPath.resolve("templates/deployment.yaml")).exists();
@@ -195,12 +213,14 @@ class HelmTest {
             var installOutput = new StringBuilder();
 
             // The test-mode operator already applied the CRDs with the field manager `fabric8-kubernetes-client`.
-            // Helm 4 installs CRDs with server-side apply, which conflicts with that field manager on `.spec.versions`.
-            // Helm 3 skipped a CRD that already existed, so `--skip-crds` keeps that behavior on both versions.
+            // Those CRDs have no Helm ownership metadata, so Helm 3 and Helm 4 refuse to install them as release
+            // resources. Helm 4 also applies resources with server-side apply, which conflicts with that field manager
+            // on `.spec.versions`.
+            // `helmTemplate_rendersCrdsWithKeepPolicy` checks the CRDs of the chart instead.
             ProcessBuilder.newBuilder(
                             "helm",
-                            "install", releaseName, chartPath.toAbsolutePath().toString(),
-                            "--skip-crds",
+                            "install", releaseName, chartArchivePath().toAbsolutePath().toString(),
+                            "--set", "%s.crds.enabled=false".formatted(rootValuesAlias),
                             "--set", rootValuesAlias + ".image=postgresql-operator:test"
                     ).environment(Map.of(
                             ENV_VAR_KUBECONFIG,
@@ -297,40 +317,14 @@ class HelmTest {
         var valuesPath = createTempValuesWithVolumes();
 
         try {
-            // `helm template` needs no cluster, and it validates the values against values.schema.json.
-            var holder = new Object() {
-                int exitCode;
-            };
-            var renderedOutput = new StringBuilder();
-
             // when
-            ProcessBuilder.newBuilder(
-                            "helm",
-                            "template", "volumes-render-test", chartPath.toAbsolutePath().toString(),
-                            "--values", valuesPath.toAbsolutePath().toString()
-                    )
-                    .exitCodeChecker(ec -> {
-                        holder.exitCode = ec;
-                        return true;
-                    })
-                    .error().consumeLinesWith(8192, log::error)
-                    .output()
-                    .consumeLinesWith(65536, line -> renderedOutput.append(line).append(System.lineSeparator()))
-                    .run();
+            var renderedOutput = helmTemplate(
+                    "volumes-render-test",
+                    "--values", valuesPath.toAbsolutePath().toString()
+            );
 
             // then
-            assertThat(holder.exitCode)
-                    .withFailMessage("Helm template failed, see the logged error output")
-                    .isZero();
-
-            var deployments = kubernetesClient.load(new ByteArrayInputStream(
-                            renderedOutput.toString().getBytes(StandardCharsets.UTF_8)
-                    ))
-                    .items()
-                    .stream()
-                    .filter(Deployment.class::isInstance)
-                    .map(Deployment.class::cast)
-                    .toList();
+            var deployments = renderedResources(renderedOutput, Deployment.class);
 
             assertThat(deployments)
                     .withFailMessage("The rendered chart must contain exactly one Deployment:%n%s", renderedOutput)
@@ -378,10 +372,136 @@ class HelmTest {
         }
     }
 
-    /// The chart is generated by the quarkus-helm extension in the build directory.
-    /// For Gradle, it's build/helm/kubernetes/postgresql-operator
+    @Test
+    @DisplayName("When the chart is rendered, it should contain each CRD with the Helm resource policy keep")
+    void helmTemplate_rendersCrdsWithKeepPolicy() {
+        // when
+        var renderedOutput = helmTemplate("crds-render-test");
+
+        // then
+        var crds = renderedResources(renderedOutput, CustomResourceDefinition.class);
+
+        assertThat(crds)
+                .extracting(crd -> crd.getMetadata().getName())
+                .containsExactlyInAnyOrderElementsOf(CRD_NAMES.stream()
+                        .map(HelmTest::crdFullName)
+                        .toList()
+                );
+
+        // Without the annotation, `helm uninstall` deletes the CRDs and with them each custom resource.
+        assertThat(crds).allSatisfy(crd -> assertThat(crd.getMetadata().getAnnotations())
+                .containsEntry("helm.sh/resource-policy", "keep")
+        );
+    }
+
+    @Test
+    @DisplayName("When the chart is rendered with crds.enabled false, it should contain no CRD")
+    void helmTemplate_withCrdsDisabled_rendersNoCrds() {
+        // when
+        var renderedOutput = helmTemplate(
+                "crds-disabled-render-test",
+                "--set", "%s.crds.enabled=false".formatted(rootValuesAlias)
+        );
+
+        // then
+        assertThat(renderedResources(renderedOutput, CustomResourceDefinition.class)).isEmpty();
+    }
+
+    @Test
+    @DisplayName("When the chart is rendered without crds.enabled, it should contain each CRD")
+    void helmTemplate_withoutCrdsValue_rendersCrds() {
+        // when
+        // `helm upgrade --reuse-values` from a chart without `app.crds` renders the chart with the old values.
+        // `null` removes the value, the same as those old values.
+        var renderedOutput = helmTemplate(
+                "crds-value-missing-render-test",
+                "--set", "%s.crds=null".formatted(rootValuesAlias)
+        );
+
+        // then
+        assertThat(renderedResources(renderedOutput, CustomResourceDefinition.class))
+                .hasSameSizeAs(CRD_NAMES);
+    }
+
+    /// Renders the packaged chart with `helm template`.
+    /// `helm template` needs no cluster, and it validates the values against values.schema.json.
+    private String helmTemplate(String releaseName, String... arguments) {
+        var chartArchivePath = chartArchivePath();
+
+        assertThat(chartArchivePath)
+                .withFailMessage(
+                        "Helm chart archive not found at %s. Package the chart before running this test.",
+                        chartArchivePath
+                )
+                .exists();
+
+        var command = new ArrayList<>(List.of(
+                "template", releaseName, chartArchivePath.toAbsolutePath().toString()
+        ));
+        command.addAll(List.of(arguments));
+
+        var holder = new Object() {
+            int exitCode;
+        };
+        var renderedOutput = new StringBuilder();
+
+        ProcessBuilder.newBuilder("helm", command)
+                .exitCodeChecker(ec -> {
+                    holder.exitCode = ec;
+                    return true;
+                })
+                .error().consumeLinesWith(8192, log::error)
+                .output()
+                .consumeLinesWith(65536, line -> renderedOutput.append(line).append(System.lineSeparator()))
+                .run();
+
+        assertThat(holder.exitCode)
+                .withFailMessage("Helm template failed, see the logged error output")
+                .isZero();
+
+        return renderedOutput.toString();
+    }
+
+    private <T> List<T> renderedResources(String renderedOutput, Class<T> type) {
+        return kubernetesClient.load(new ByteArrayInputStream(
+                        renderedOutput.getBytes(StandardCharsets.UTF_8)
+                ))
+                .items()
+                .stream()
+                .filter(type::isInstance)
+                .map(type::cast)
+                .toList();
+    }
+
+    private static String crdFullName(String crdName) {
+        return "%ss.%s".formatted(crdName, CRD_GROUP);
+    }
+
+    /// The Gradle task `helmChart` copies the chart that the quarkus-helm extension generates,
+    /// and moves the CRDs from `crds/` to `files/crds/`.
+    /// For Gradle, it's build/helm-chart/postgresql-operator
     private Path chartPath() {
-        return Paths.get("build", "helm", "kubernetes", chartName);
+        return Paths.get("build", "helm-chart", chartName);
+    }
+
+    /// The Gradle task `helmChartPackage` packages the chart.
+    /// The release pushes this file, so the tests that run `helm` use it too.
+    private Path chartArchivePath() {
+        var chartVersion = kubernetesClient.getKubernetesSerialization().unmarshal(
+                readChartYaml(),
+                new TypeReference<Map<String, Object>>() {
+                }
+        ).get("version");
+
+        return Paths.get("build", "helm-chart", "%s-%s.tgz".formatted(chartName, chartVersion));
+    }
+
+    private String readChartYaml() {
+        try {
+            return Files.readString(chartPath().resolve("Chart.yaml"));
+        } catch (IOException e) {
+            throw new UncheckedIOException(e);
+        }
     }
 
     private static Path createTempValuesWithVolumes() throws IOException {

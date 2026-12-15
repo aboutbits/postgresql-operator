@@ -58,7 +58,9 @@ Alternatively, install the Helm chart from the release asset:
 helm install postgresql-operator https://github.com/aboutbits/postgresql-operator/releases/download/v0.8.3/postgresql-operator-0.8.3.tgz
 ```
 
-With the Helm chart, the Custom Resource Definitions (CRDs) are installed automatically.  
+With the Helm chart, the Custom Resource Definitions (CRDs) are installed and upgraded automatically.  
+Set `app.crds.enabled=false` to manage the CRDs outside of Helm.  
+Helm keeps the CRDs on `helm uninstall`. A deleted CRD would also delete each of its custom resources. While the operator runs, it cleans up their PostgreSQL objects as for any deleted custom resource (`Database` and `Schema` follow their `reclaimPolicy`). Without a running operator, that cleanup blocks the deletion.  
 However, if you deploy the operator directly from the OCI image, the CRDs are not automatically applied and must be installed separately.  
 See the release notes for the [latest version](https://github.com/aboutbits/postgresql-operator/releases/latest) for more information.
 

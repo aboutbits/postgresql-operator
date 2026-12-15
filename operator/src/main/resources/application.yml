@@ -42,6 +42,8 @@ quarkus:
       # NOTE that this option is only considered when *not* in production mode
       # as applying the CRD to a production cluster could be dangerous if done automatically.
       apply: true
+      # Adds `helm.sh/resource-policy: keep` to each CRD, so that Helm does not delete the CRDs and with them each custom resource.
+      post-processor: it.aboutbits.postgresql.helm.HelmKeepCRDPostProcessor
     # Whether controllers should only process events if the associated resource generation
     # has increased since the last reconciliation, otherwise will process all events.
     generation-aware: true
@@ -77,9 +79,13 @@ quarkus:
         name: AboutBits
         email: info@aboutbits.it
         url: https://aboutbits.it/
-    create-tar-file: true
-    extension: tgz
+    # The Gradle task `helmChartPackage` packages the chart, after `helmChart` moved the CRDs out of `crds/`.
+    create-tar-file: false
     values:
+      crds-enabled:
+        property: crds.enabled
+        value-as-bool: true
+        description: Install and upgrade the Custom Resource Definitions (CRDs) with the chart. Set it to false to manage the CRDs outside of Helm.
       replicas:
         property: replicas
         value-as-int: 1

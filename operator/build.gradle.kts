@@ -72,13 +72,57 @@ tasks.quarkusAppPartsBuild {
     doNotTrackState("Always execute Gradle task quarkusAppPartsBuild to generate the K8s deploy manifest kubernetes.yml, the CRDs, and to publish the Helm chart")
 }
 
+/**
+ * Helm chart
+ *
+ * Quarkus Helm writes the CRDs to the `crds/` directory of the chart. Helm installs that directory only on the first
+ * install and never upgrades it. These tasks copy the generated chart, move the CRDs to `files/crds/`, add the template
+ * `templates/crds.yaml` that installs them, and package the chart. The tests and the release use this chart.
+ */
+val helmChartName = "postgresql-operator"
+val helmChartOutputDir = layout.buildDirectory.dir("helm-chart")
+
+val helmChart by tasks.registering(Sync::class) {
+    description = "Copies the generated Helm chart and moves the CRDs from crds/ to files/crds/."
+    group = "build"
+
+    val generatedChartDir = layout.buildDirectory.dir("helm/kubernetes/$helmChartName")
+
+    dependsOn(tasks.quarkusAppPartsBuild)
+
+    from(generatedChartDir) {
+        exclude("crds/**")
+    }
+    from(generatedChartDir.map { it.dir("crds") }) {
+        into("files/crds")
+    }
+    from(layout.projectDirectory.dir("src/main/helm-chart"))
+    into(helmChartOutputDir.map { it.dir(helmChartName) })
+}
+
+val helmChartPackage by tasks.registering(Tar::class) {
+    description = "Packages the Helm chart as a .tgz file, the same as helm package."
+    group = "build"
+
+    from(helmChart) {
+        into(helmChartName)
+    }
+    compression = Compression.GZIP
+    archiveFileName = "$helmChartName-$version.tgz"
+    destinationDirectory = helmChartOutputDir
+}
+
+tasks.assemble {
+    dependsOn(helmChartPackage)
+}
+
 val mockitoAgentProvider = configurations.named("testRuntimeClasspath").map { classpath ->
     classpath.find { it.name.contains("mockito-core") }
 }
 
 tasks.withType<Test>().configureEach {
     // Required for the HelmTest
-    dependsOn(tasks.quarkusAppPartsBuild)
+    dependsOn(helmChartPackage)
 
     jvmArgumentProviders.add(MockitoArgumentProvider(mockitoAgentProvider))
 }
