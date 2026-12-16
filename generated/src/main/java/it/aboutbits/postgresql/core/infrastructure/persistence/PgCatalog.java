@@ -7,16 +7,23 @@ package it.aboutbits.postgresql.core.infrastructure.persistence;
 import it.aboutbits.postgresql.core.infrastructure.persistence.tables.Aclexplode;
 import it.aboutbits.postgresql.core.infrastructure.persistence.tables.PgAuthMembers;
 import it.aboutbits.postgresql.core.infrastructure.persistence.tables.PgAuthid;
+import it.aboutbits.postgresql.core.infrastructure.persistence.tables.PgAvailableExtensionVersions;
+import it.aboutbits.postgresql.core.infrastructure.persistence.tables.PgAvailableExtensions;
 import it.aboutbits.postgresql.core.infrastructure.persistence.tables.PgClass;
 import it.aboutbits.postgresql.core.infrastructure.persistence.tables.PgDatabase;
 import it.aboutbits.postgresql.core.infrastructure.persistence.tables.PgDbRoleSetting;
 import it.aboutbits.postgresql.core.infrastructure.persistence.tables.PgDefaultAcl;
+import it.aboutbits.postgresql.core.infrastructure.persistence.tables.PgExtension;
+import it.aboutbits.postgresql.core.infrastructure.persistence.tables.PgExtensionUpdatePaths;
 import it.aboutbits.postgresql.core.infrastructure.persistence.tables.PgInitPrivs;
 import it.aboutbits.postgresql.core.infrastructure.persistence.tables.PgNamespace;
 import it.aboutbits.postgresql.core.infrastructure.persistence.tables.PgProc;
 import it.aboutbits.postgresql.core.infrastructure.persistence.tables.PgRoles;
 import it.aboutbits.postgresql.core.infrastructure.persistence.tables.PgType;
 import it.aboutbits.postgresql.core.infrastructure.persistence.tables.records.AclexplodeRecord;
+import it.aboutbits.postgresql.core.infrastructure.persistence.tables.records.PgAvailableExtensionVersionsRecord;
+import it.aboutbits.postgresql.core.infrastructure.persistence.tables.records.PgAvailableExtensionsRecord;
+import it.aboutbits.postgresql.core.infrastructure.persistence.tables.records.PgExtensionUpdatePathsRecord;
 
 import java.util.Arrays;
 import java.util.List;
@@ -103,6 +110,52 @@ public class PgCatalog extends SchemaImpl {
     public final PgAuthid PG_AUTHID = PgAuthid.PG_AUTHID;
 
     /**
+     * list available extension versions
+     */
+    public final PgAvailableExtensionVersions PG_AVAILABLE_EXTENSION_VERSIONS = PgAvailableExtensionVersions.PG_AVAILABLE_EXTENSION_VERSIONS;
+
+    /**
+     * Call <code>pg_catalog.pg_available_extension_versions</code>.
+     */
+    public static Result<PgAvailableExtensionVersionsRecord> PG_AVAILABLE_EXTENSION_VERSIONS(
+          Configuration configuration
+    ) {
+        return configuration.dsl().selectFrom(it.aboutbits.postgresql.core.infrastructure.persistence.tables.PgAvailableExtensionVersions.PG_AVAILABLE_EXTENSION_VERSIONS.call(
+        )).fetch();
+    }
+
+    /**
+     * Get <code>pg_catalog.pg_available_extension_versions</code> as a table.
+     */
+    public static PgAvailableExtensionVersions PG_AVAILABLE_EXTENSION_VERSIONS() {
+        return it.aboutbits.postgresql.core.infrastructure.persistence.tables.PgAvailableExtensionVersions.PG_AVAILABLE_EXTENSION_VERSIONS.call(
+        );
+    }
+
+    /**
+     * list available extensions
+     */
+    public final PgAvailableExtensions PG_AVAILABLE_EXTENSIONS = PgAvailableExtensions.PG_AVAILABLE_EXTENSIONS;
+
+    /**
+     * Call <code>pg_catalog.pg_available_extensions</code>.
+     */
+    public static Result<PgAvailableExtensionsRecord> PG_AVAILABLE_EXTENSIONS(
+          Configuration configuration
+    ) {
+        return configuration.dsl().selectFrom(it.aboutbits.postgresql.core.infrastructure.persistence.tables.PgAvailableExtensions.PG_AVAILABLE_EXTENSIONS.call(
+        )).fetch();
+    }
+
+    /**
+     * Get <code>pg_catalog.pg_available_extensions</code> as a table.
+     */
+    public static PgAvailableExtensions PG_AVAILABLE_EXTENSIONS() {
+        return it.aboutbits.postgresql.core.infrastructure.persistence.tables.PgAvailableExtensions.PG_AVAILABLE_EXTENSIONS.call(
+        );
+    }
+
+    /**
      * The table <code>pg_catalog.pg_class</code>.
      */
     public final PgClass PG_CLASS = PgClass.PG_CLASS;
@@ -121,6 +174,50 @@ public class PgCatalog extends SchemaImpl {
      * The table <code>pg_catalog.pg_default_acl</code>.
      */
     public final PgDefaultAcl PG_DEFAULT_ACL = PgDefaultAcl.PG_DEFAULT_ACL;
+
+    /**
+     * The table <code>pg_catalog.pg_extension</code>.
+     */
+    public final PgExtension PG_EXTENSION = PgExtension.PG_EXTENSION;
+
+    /**
+     * list an extension's version update paths
+     */
+    public final PgExtensionUpdatePaths PG_EXTENSION_UPDATE_PATHS = PgExtensionUpdatePaths.PG_EXTENSION_UPDATE_PATHS;
+
+    /**
+     * Call <code>pg_catalog.pg_extension_update_paths</code>.
+     */
+    public static Result<PgExtensionUpdatePathsRecord> PG_EXTENSION_UPDATE_PATHS(
+          Configuration configuration
+        , String name
+    ) {
+        return configuration.dsl().selectFrom(it.aboutbits.postgresql.core.infrastructure.persistence.tables.PgExtensionUpdatePaths.PG_EXTENSION_UPDATE_PATHS.call(
+              name
+        )).fetch();
+    }
+
+    /**
+     * Get <code>pg_catalog.pg_extension_update_paths</code> as a table.
+     */
+    public static PgExtensionUpdatePaths PG_EXTENSION_UPDATE_PATHS(
+          String name
+    ) {
+        return it.aboutbits.postgresql.core.infrastructure.persistence.tables.PgExtensionUpdatePaths.PG_EXTENSION_UPDATE_PATHS.call(
+            name
+        );
+    }
+
+    /**
+     * Get <code>pg_catalog.pg_extension_update_paths</code> as a table.
+     */
+    public static PgExtensionUpdatePaths PG_EXTENSION_UPDATE_PATHS(
+          Field<String> name
+    ) {
+        return it.aboutbits.postgresql.core.infrastructure.persistence.tables.PgExtensionUpdatePaths.PG_EXTENSION_UPDATE_PATHS.call(
+            name
+        );
+    }
 
     /**
      * The table <code>pg_catalog.pg_init_privs</code>.
@@ -168,10 +265,14 @@ public class PgCatalog extends SchemaImpl {
             Aclexplode.ACLEXPLODE,
             PgAuthMembers.PG_AUTH_MEMBERS,
             PgAuthid.PG_AUTHID,
+            PgAvailableExtensionVersions.PG_AVAILABLE_EXTENSION_VERSIONS,
+            PgAvailableExtensions.PG_AVAILABLE_EXTENSIONS,
             PgClass.PG_CLASS,
             PgDatabase.PG_DATABASE,
             PgDbRoleSetting.PG_DB_ROLE_SETTING,
             PgDefaultAcl.PG_DEFAULT_ACL,
+            PgExtension.PG_EXTENSION,
+            PgExtensionUpdatePaths.PG_EXTENSION_UPDATE_PATHS,
             PgInitPrivs.PG_INIT_PRIVS,
             PgNamespace.PG_NAMESPACE,
             PgProc.PG_PROC,

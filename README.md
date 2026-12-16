@@ -1,6 +1,6 @@
 # AboutBits PostgreSQL Operator
 
-AboutBits PostgreSQL Operator is a Kubernetes operator that helps you manage PostgreSQL databases, schemas, roles (users), and privileges in a declarative way using Custom Resource Definitions (CRDs).
+AboutBits PostgreSQL Operator is a Kubernetes operator that helps you manage PostgreSQL databases, schemas, extensions, roles (users), and privileges in a declarative way using Custom Resource Definitions (CRDs).
 
 ## Compatibility
 
@@ -29,12 +29,14 @@ See [Admin privileges](docs/cluster-connection.md#admin-privileges).
 │  │ └─────────▲──────────┘ │   │  ├──────────────────────────────────┤  │ │
 │  │           │            │   │  │        Schema Controller         │  │ │
 │  │ ┌─────────┴──────────┐ │   │  ├──────────────────────────────────┤  │ │
-│  │ │ - Database         │ │   │  │         Role Controller          │  │ │
+│  │ │ - Database         │ │   │  │       Extension Controller       │  │ │
 │  │ │ - Schema           │ │   │  ├──────────────────────────────────┤  │ │
-│  │ │ - Role             │ │   │  │         Grant Controller         │  │ │
-│  │ │ - Grant            │ │   │  ├──────────────────────────────────┤  │ │
-│  │ │ - DefaultPrivilege │ │   │  │   DefaultPrivilege Controller    │  │ │
-│  │ └────────────────────┘ │   │  └──────────────────────────────────┘  │ │
+│  │ │ - Extension        │ │   │  │         Role Controller          │  │ │
+│  │ │ - Role             │ │   │  ├──────────────────────────────────┤  │ │
+│  │ │ - Grant            │ │   │  │         Grant Controller         │  │ │
+│  │ │ - DefaultPrivilege │ │   │  ├──────────────────────────────────┤  │ │
+│  │ └────────────────────┘ │   │  │   DefaultPrivilege Controller    │  │ │
+│  │                        │   │  └──────────────────────────────────┘  │ │
 │  └────────────────────────┘   └───────────────────┬────────────────────┘ │
 │                                                   │                      │
 │                                  ┌────────────────▼─────────────────┐    │
@@ -71,6 +73,7 @@ Further documentation of each Custom Resource can be found here:
 - [Database](docs/database.md) - Manage databases.
 - [Role](docs/role.md) - Manage roles (users).
 - [Schema](docs/schema.md) - Manage schemas.
+- [Extension](docs/extension.md) - Manage extensions.
 - [Grant](docs/grant.md) - Manage privileges.
 - [DefaultPrivilege](docs/default-privilege.md) - Manage default privileges.
 
@@ -92,6 +95,7 @@ The operator, for example, handles:
 - Updating the `Role` password if the password in the referenced Secret changes.
 - Updating `Grant`/`DefaultPrivilege` objects or privileges.
 - Changing a `Schema` or `Database` owner.
+- Updating the version of an `Extension` or moving it to another schema.
 
 #### Deletions
 
@@ -99,7 +103,7 @@ Deleting a Custom Resource triggers the cleanup of the corresponding PostgreSQL 
 
 - For `Grant`, `DefaultPrivilege`, and `Role` resources, the operator revokes privileges or drops the role.
   A delete never restores the built-in privileges of `PUBLIC`, see [Grant: PUBLIC](docs/grant.md#public).
-- For `Database` and `Schema` resources, the behavior depends on the `reclaimPolicy` (defaults to `Retain` to prevent accidental data loss).
+- For `Database`, `Schema` and `Extension` resources, the behavior depends on the `reclaimPolicy` (defaults to `Retain` to prevent accidental data loss).
 
 This ensures that your PostgreSQL cluster configuration always reflects your Kubernetes manifests, simplifying management and automation.
 

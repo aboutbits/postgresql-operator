@@ -7,6 +7,7 @@ import org.jooq.impl.SQLDataType;
 import org.jspecify.annotations.NullMarked;
 import org.jspecify.annotations.Nullable;
 
+import java.sql.SQLException;
 import java.util.List;
 
 import static org.jooq.impl.DSL.condition;
@@ -23,8 +24,45 @@ public final class SQLUtil {
     /// PostgreSQL does not allow a real role with this name.
     public static final String PUBLIC_ROLE = "public";
 
+    /// SQLSTATE `invalid_catalog_name`: the database of the connection does not exist.
+    public static final String SQL_STATE_DATABASE_DOES_NOT_EXIST = "3D000";
+
+    /// SQLSTATE `dependent_objects_still_exist`: a `drop ... restrict` failed because other objects depend on the object.
+    public static final String SQL_STATE_DEPENDENT_OBJECTS_STILL_EXIST = "2BP01";
+
+    /// SQLSTATE `insufficient_privilege`: the user lacks a privilege, for example the ownership of the object.
+    public static final String SQL_STATE_INSUFFICIENT_PRIVILEGE = "42501";
+
+    /// SQLSTATE `feature_not_supported`: the statement is not possible here, for example an update that an extension
+    /// allows only as the first statement of a session, or a schema that the control file of an extension fixes.
+    public static final String SQL_STATE_FEATURE_NOT_SUPPORTED = "0A000";
+
+    /// SQLSTATE `invalid_schema_name`: the schema does not exist, for example no schema of the search path to create in.
+    public static final String SQL_STATE_INVALID_SCHEMA_NAME = "3F000";
+
+    /// SQLSTATE `duplicate_object`: an object of the same name already exists, for example a type in the target schema.
+    public static final String SQL_STATE_DUPLICATE_OBJECT = "42710";
+
+    /// SQLSTATE `duplicate_function`: a function with the same name and argument types already exists.
+    public static final String SQL_STATE_DUPLICATE_FUNCTION = "42723";
+
     public static boolean isPublicRole(String role) {
         return role.equals(PUBLIC_ROLE);
+    }
+
+    /// Whether the exception or one of its causes is an [SQLException] with the given SQLSTATE.
+    /// jOOQ wraps the [SQLException] of the JDBC driver in a [org.jooq.exception.DataAccessException].
+    public static boolean hasSqlState(
+            Throwable throwable,
+            String sqlState
+    ) {
+        for (var cause = throwable; cause != null; cause = cause.getCause()) {
+            if (cause instanceof SQLException sqlException && sqlState.equals(sqlException.getSQLState())) {
+                return true;
+            }
+        }
+
+        return false;
     }
 
     /// The OID of a role, found by its exact name, to compare with the grantee of an ACL entry or with the owner of an

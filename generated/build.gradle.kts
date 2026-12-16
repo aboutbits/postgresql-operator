@@ -34,10 +34,14 @@ jooq {
                   aclexplode   
                 | pg_auth_members
                 | pg_authid
+                | pg_available_extension_versions
+                | pg_available_extensions
                 | pg_class
                 | pg_database
                 | pg_db_role_setting
                 | pg_default_acl
+                | pg_extension
+                | pg_extension_update_paths
                 | pg_get_userbyid
                 | pg_init_privs
                 | pg_namespace
