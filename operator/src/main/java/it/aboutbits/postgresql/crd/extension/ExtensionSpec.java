@@ -13,8 +13,6 @@ import org.jspecify.annotations.Nullable;
 @Getter
 @Setter
 @NullMarked
-// The Fabric8 @Nullable annotation is relevant for generating nullable annotations in the resulting CRD YAML JSON Schema
-@SuppressWarnings({"NullablePrimitive"})
 public class ExtensionSpec {
     @Required
     private ResourceRef clusterRef = new ResourceRef();
@@ -72,13 +70,11 @@ public class ExtensionSpec {
     /// (`CREATE EXTENSION ... CASCADE`).
     /// Only used when the Operator creates the extension. The required extensions get the default version and the
     /// `schema` of this extension, unless their control file sets a fixed schema, and no resource manages them.
-    @io.fabric8.generator.annotation.Nullable
     private boolean createCascade = false;
 
     /// Whether the delete also drops the objects that depend on the extension (`DROP EXTENSION ... CASCADE`).
     /// Only used when `reclaimPolicy` is `Delete`.
     /// **Warning:** This drops, for example, every table column of a type of the extension.
-    @io.fabric8.generator.annotation.Nullable
     private boolean dropCascade = false;
 
     /// Whether the extension should be retained or dropped when the [Extension] CR instance is deleted.
