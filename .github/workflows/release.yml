@@ -32,6 +32,8 @@ jobs:
 
   build-and-release:
     needs: test
+    # On another branch, Axion skips createRelease and pushRelease, and the job would publish a SNAPSHOT version
+    if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-26.04
     timeout-minutes: 5
     permissions:
