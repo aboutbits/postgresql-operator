@@ -20,6 +20,7 @@ import java.io.Serial;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.Collections;
+import java.util.Comparator;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
@@ -37,9 +38,9 @@ import static it.aboutbits.postgresql.core.SQLUtil.isPublicRole;
 public class GrantReconciler
         extends BaseReconciler<Grant, CRStatus>
         implements Reconciler<Grant>, Cleaner<Grant> {
-    /// The status of a resource must stay small enough for Kubernetes, and a [Grant] with empty `objects` can fail on
+    /// The status of a resource must stay small enough for Kubernetes, and a [Grant] with empty `objects` can list
     /// every object of a large schema.
-    private static final int MAX_NOT_APPLIED_LINES_IN_MESSAGE = 100;
+    private static final int MAX_LISTED_LINES_IN_MESSAGE = 100;
 
     private static final String NOT_APPLIED_MESSAGE = "Could not apply the listed privileges, so no grant or revoke of this Grant was applied. PostgreSQL grants a privilege only as a role that holds it with the grant option, such as the owner of the object, and a revoke removes only the grants of that role";
 
@@ -320,9 +321,8 @@ public class GrantReconciler
 
         var namespace = resource.getMetadata().getNamespace();
         var name = resource.getMetadata().getName();
-        var notShownCount = notAppliedPrivileges.size() - MAX_NOT_APPLIED_LINES_IN_MESSAGE;
 
-        if (notShownCount > 0) {
+        if (notAppliedPrivileges.size() > MAX_LISTED_LINES_IN_MESSAGE) {
             // The message lists only the first lines, so the log keeps all of them
             log.warn(
                     "Could not apply the privileges of Grant [resource={}/{}]\n  • {}",
@@ -332,12 +332,11 @@ public class GrantReconciler
             );
         }
 
-        throw new PrivilegesNotAppliedException("%s [resource=%s/%s]%n  • %s%s".formatted(
+        throw new PrivilegesNotAppliedException("%s [resource=%s/%s]%s".formatted(
                 NOT_APPLIED_MESSAGE,
                 namespace,
                 name,
-                String.join("\n  • ", notAppliedPrivileges.subList(0, Math.min(notAppliedPrivileges.size(), MAX_NOT_APPLIED_LINES_IN_MESSAGE))),
-                notShownCount > 0 ? "%n  and %d more, see the log of the operator".formatted(notShownCount) : ""
+                listedLines(notAppliedPrivileges)
         ));
     }
 
@@ -641,11 +640,25 @@ public class GrantReconciler
 
         String message = null;
         if (!ownedObjects.isEmpty()) {
-            message = "The role is the owner of the listed %s objects, so the Operator does not manage its privileges on them and did not grant or revoke them explicitly [resource=%s/%s]%n  • %s".formatted(
+            // A stable order, so that the message shows the same objects on each reconcile
+            ownedObjects.sort(Comparator.naturalOrder());
+
+            if (ownedObjects.size() > MAX_LISTED_LINES_IN_MESSAGE) {
+                // The message lists only the first lines, so the log keeps all of them
+                log.info(
+                        "The role of Grant is the owner of the listed {} objects [resource={}/{}]\n  • {}",
+                        objectType,
+                        namespace,
+                        name,
+                        String.join("\n  • ", ownedObjects)
+                );
+            }
+
+            message = "The role is the owner of the listed %s objects, so the Operator does not manage its privileges on them and did not grant or revoke them explicitly [resource=%s/%s]%s".formatted(
                     objectType,
                     namespace,
                     name,
-                    String.join("\n  • ", ownedObjects)
+                    listedLines(ownedObjects)
             );
         }
 
@@ -653,6 +666,17 @@ public class GrantReconciler
                 .setMessage(message);
 
         return UpdateControl.patchStatus(resource);
+    }
+
+    /// Lists at most [#MAX_LISTED_LINES_IN_MESSAGE] lines, one per line, and counts the lines that it leaves out.
+    /// The caller logs the full list when it is longer.
+    private static String listedLines(List<String> lines) {
+        var notShownCount = lines.size() - MAX_LISTED_LINES_IN_MESSAGE;
+
+        return "%n  • %s%s".formatted(
+                String.join("\n  • ", lines.subList(0, Math.min(lines.size(), MAX_LISTED_LINES_IN_MESSAGE))),
+                notShownCount > 0 ? "%n  and %d more, see the log of the operator".formatted(notShownCount) : ""
+        );
     }
 
     private static final class PrivilegesNotAppliedException extends IllegalStateException {

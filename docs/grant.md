@@ -76,7 +76,8 @@ If `objects` lists one of them, the `Grant` goes to the error status, as for a t
 
 The operator does not manage the privileges of a role on the objects that it owns.
 It never revokes them, also not on delete, and it does not grant them one by one.
-The status message of the `Grant` names the owned objects.
+The status message of the `Grant` names at most 100 owned objects, in sorted order.
+When the role owns more, the message ends with the number of the others, and the log of the operator lists all of them.
 If `objects` is empty, the statement `grant ... on all ... in schema` for tables, sequences and routines also covers the owned objects.
 
 ### PUBLIC

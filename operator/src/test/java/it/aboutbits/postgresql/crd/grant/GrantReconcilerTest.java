@@ -7,6 +7,7 @@ import io.fabric8.kubernetes.client.dsl.base.PatchContext;
 import io.fabric8.kubernetes.client.dsl.base.PatchType;
 import io.quarkus.test.junit.QuarkusTest;
 import io.quarkus.test.junit.condition.EnabledIfConfig;
+import it.aboutbits.postgresql._support.LogCapture;
 import it.aboutbits.postgresql._support.testdata.base.TestUtil;
 import it.aboutbits.postgresql._support.testdata.persisted.Given;
 import it.aboutbits.postgresql._support.valuesource.BlankSource;
@@ -39,6 +40,7 @@ import java.time.ZoneOffset;
 import java.util.List;
 import java.util.Locale;
 import java.util.Objects;
+import java.util.Optional;
 import java.util.Set;
 import java.util.concurrent.TimeUnit;
 import java.util.function.Predicate;
@@ -1111,6 +1113,96 @@ class GrantReconcilerTest {
                     schema.getSpec().getName(),
                     tableName
             );
+        }
+
+        @Test
+        @DisplayName("Should list at most 100 owned tables in the status message when the role owns more tables of the schema")
+        void readyWhenRoleOwnsManyTables_listsAtMostHundred() {
+            // given
+            var clusterConnectionMain = given.one()
+                    .clusterConnection()
+                    .returnFirst();
+
+            var database = given.one()
+                    .database()
+                    .withClusterConnectionName(clusterConnectionMain.getMetadata().getName())
+                    .withReclaimPolicy(DELETE)
+                    .returnFirst();
+
+            var clusterConnectionDb = given.one()
+                    .clusterConnection()
+                    .withDatabase(database.getSpec().getName())
+                    .returnFirst();
+
+            var schema = given.one()
+                    .schema()
+                    .withClusterConnectionName(clusterConnectionMain.getMetadata().getName())
+                    .withDatabase(database.getSpec().getName())
+                    .withReclaimPolicy(DELETE)
+                    .returnFirst();
+
+            var role = given.one()
+                    .role()
+                    .withClusterConnectionName(clusterConnectionMain.getMetadata().getName())
+                    .returnFirst();
+
+            var databaseName = database.getSpec().getName();
+            var schemaName = schema.getSpec().getName();
+            var roleName = role.getSpec().getName();
+
+            // One statement, so that a failure creates no table
+            execute(
+                    clusterConnectionDb,
+                    databaseName,
+                    """
+                    do $$
+                    begin
+                        for i in 1..101 loop
+                            execute pg_catalog.format('create table %1$s.%%I (id integer)', 'test_table_' || pg_catalog.to_char(i, 'FM000'));
+                            execute pg_catalog.format('alter table %1$s.%%I owner to %2$s', 'test_table_' || pg_catalog.to_char(i, 'FM000'));
+                        end loop;
+                    end
+                    $$
+                    """.formatted(dsl().render(quotedName(schemaName)), dsl().render(quotedName(roleName)))
+            );
+
+            try (var logCapture = new LogCapture(GrantReconciler.class)) {
+                // when
+                var grant = given.one()
+                        .grant()
+                        .withClusterConnectionName(clusterConnectionDb.getMetadata().getName())
+                        .withDatabase(databaseName)
+                        .withSchema(schemaName)
+                        .withRole(roleName)
+                        .withObjectType(TABLE)
+                        .withObjects(List.of())
+                        .withPrivileges(SELECT)
+                        .returnFirst();
+
+                // then
+                assertThat(grant)
+                        .isNotNull()
+                        .extracting(Grant::getStatus)
+                        .satisfies(status -> {
+                            assertThat(status.getPhase()).isEqualTo(CRPhase.READY);
+                            assertThat(status.getMessage())
+                                    .startsWith("The role is the owner of the listed")
+                                    .contains("%n  • \"%s\".\"test_table_100\"%n".formatted(schemaName))
+                                    .doesNotContain("test_table_101")
+                                    .endsWith("%n  and 1 more, see the log of the operator".formatted());
+                            assertThat(Objects.requireNonNull(status.getMessage()).lines().filter(line -> line.startsWith("  • ")))
+                                    .hasSize(100);
+                        });
+
+                // and: the log of the operator keeps the full list
+                assertThat(loggedList(logCapture, "The role of Grant is the owner of the listed"))
+                        .hasSize(101)
+                        .last()
+                        .isEqualTo("\"%s\".\"test_table_101\"".formatted(schemaName));
+            } finally {
+                // cleanup: the role cannot be dropped while it owns the tables
+                execute(clusterConnectionDb, databaseName, "drop owned by {0}", quotedName(roleName));
+            }
         }
 
         static Stream<List<Privilege>> provideAllSupportedPrivileges() {
@@ -3847,7 +3939,7 @@ class GrantReconcilerTest {
                     routineStatements.formatted("create", dsl().render(schemaQuoted), " returns integer language sql as ''select 1''")
             );
 
-            try {
+            try (var logCapture = new LogCapture(GrantReconciler.class)) {
                 // when
                 var grant = given.one()
                         .grant()
@@ -3877,6 +3969,9 @@ class GrantReconcilerTest {
                             assertThat(Objects.requireNonNull(status.getMessage()).lines().filter(line -> line.startsWith("  • ")))
                                     .hasSize(100);
                         });
+
+                // and: the log of the operator keeps the full list
+                assertThat(loggedList(logCapture, "Could not apply the privileges of Grant")).hasSize(101);
             } finally {
                 // cleanup: delete the Grant while its admin can still read the schema
                 grants.withTimeout(5, TimeUnit.SECONDS).delete();
@@ -4726,6 +4821,27 @@ class GrantReconcilerTest {
                 .withDatabase(databaseName)
                 .withAdminSecretRef(adminSecretRef)
                 .returnFirst();
+    }
+
+    /// The entries of the list that a log record with the given message start holds as its last parameter.
+    private static List<String> loggedList(
+            LogCapture logCapture,
+            String messageStart
+    ) {
+        var logRecord = await().atMost(Duration.ofSeconds(5))
+                .pollInterval(Duration.ofMillis(100))
+                .until(
+                        () -> logCapture.records()
+                                .stream()
+                                .filter(r -> Objects.requireNonNullElse(r.getMessage(), "").startsWith(messageStart))
+                                .findFirst(),
+                        Optional::isPresent
+                )
+                .orElseThrow();
+
+        var parameters = Objects.requireNonNull(logRecord.getParameters());
+
+        return List.of(String.valueOf(parameters[parameters.length - 1]).split("\n  • "));
     }
 
     private void execute(
