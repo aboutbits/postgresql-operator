@@ -1,6 +1,6 @@
 [versions]
 # Axion Release Plugin #
-axionReleasePlugin = "1.21.4"
+axionReleasePlugin = "1.21.5"
 
 ## Libraries ##
 jooq = "3.21.10"
