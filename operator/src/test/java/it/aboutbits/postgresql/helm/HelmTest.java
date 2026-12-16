@@ -50,6 +50,7 @@ class HelmTest {
             "clusterconnection",
             "database",
             "schema",
+            "extension",
             "role",
             "grant",
             "defaultprivilege"

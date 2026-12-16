@@ -4,6 +4,7 @@ import io.fabric8.kubernetes.client.KubernetesClient;
 import it.aboutbits.postgresql._support.testdata.persisted.creator.ClusterConnectionCreate;
 import it.aboutbits.postgresql._support.testdata.persisted.creator.DatabaseCreate;
 import it.aboutbits.postgresql._support.testdata.persisted.creator.DefaultPrivilegeCreate;
+import it.aboutbits.postgresql._support.testdata.persisted.creator.ExtensionCreate;
 import it.aboutbits.postgresql._support.testdata.persisted.creator.GrantCreate;
 import it.aboutbits.postgresql._support.testdata.persisted.creator.RoleCreate;
 import it.aboutbits.postgresql._support.testdata.persisted.creator.SchemaCreate;
@@ -103,6 +104,14 @@ public class Given {
 
         public SchemaCreate schema() {
             return new SchemaCreate(
+                    numberOfItems,
+                    given,
+                    kubernetesClient
+            );
+        }
+
+        public ExtensionCreate extension() {
+            return new ExtensionCreate(
                     numberOfItems,
                     given,
                     kubernetesClient
