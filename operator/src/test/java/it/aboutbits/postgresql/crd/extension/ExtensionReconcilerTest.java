@@ -4,6 +4,7 @@ import io.fabric8.kubernetes.client.KubernetesClient;
 import io.fabric8.kubernetes.client.KubernetesClientException;
 import io.fabric8.kubernetes.client.dsl.Resource;
 import io.quarkus.test.junit.QuarkusTest;
+import it.aboutbits.postgresql._support.LogCapture;
 import it.aboutbits.postgresql._support.testdata.base.TestUtil;
 import it.aboutbits.postgresql._support.testdata.persisted.Given;
 import it.aboutbits.postgresql._support.valuesource.BlankSource;
@@ -24,17 +25,13 @@ import org.junit.jupiter.params.ParameterizedTest;
 
 import java.time.Duration;
 import java.util.Arrays;
-import java.util.List;
 import java.util.Objects;
 import java.util.Optional;
-import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.TimeUnit;
 import java.util.function.Consumer;
 import java.util.function.Function;
-import java.util.logging.Handler;
 import java.util.logging.Level;
 import java.util.logging.LogRecord;
-import java.util.logging.Logger;
 
 import static it.aboutbits.postgresql.core.ReclaimPolicy.DELETE;
 import static it.aboutbits.postgresql.core.ReclaimPolicy.RETAIN;
@@ -1453,35 +1450,6 @@ class ExtensionReconcilerTest {
         return Arrays.toString(Objects.requireNonNullElse(logRecord.getParameters(), new Object[0]))
                 .contains(resourceName)
                 || Objects.requireNonNullElse(logRecord.getMessage(), "").contains(resourceName);
-    }
-
-    /// Collects the log records of the logger of one class while it is open.
-    private static final class LogCapture extends Handler implements AutoCloseable {
-        private final Logger logger;
-        private final List<LogRecord> records = new CopyOnWriteArrayList<>();
-
-        private LogCapture(Class<?> loggerClass) {
-            logger = Logger.getLogger(loggerClass.getName());
-            logger.addHandler(this);
-        }
-
-        private List<LogRecord> records() {
-            return records;
-        }
-
-        @Override
-        public void publish(LogRecord logRecord) {
-            records.add(logRecord);
-        }
-
-        @Override
-        public void flush() {
-        }
-
-        @Override
-        public void close() {
-            logger.removeHandler(this);
-        }
     }
 
     private record TestDatabase(
