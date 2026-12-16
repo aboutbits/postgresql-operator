@@ -2,6 +2,8 @@ package it.aboutbits.postgresql.crd.role;
 
 import io.fabric8.kubernetes.api.model.SecretBuilder;
 import io.fabric8.kubernetes.client.KubernetesClient;
+import io.fabric8.kubernetes.client.dsl.base.PatchContext;
+import io.fabric8.kubernetes.client.dsl.base.PatchType;
 import io.quarkus.test.junit.QuarkusTest;
 import it.aboutbits.postgresql._support.PostgreSQLPasswordVerifier;
 import it.aboutbits.postgresql._support.testdata.base.TestUtil;
@@ -26,10 +28,14 @@ import java.time.Duration;
 import java.time.OffsetDateTime;
 import java.time.ZoneOffset;
 import java.time.temporal.ChronoUnit;
+import java.util.Arrays;
 import java.util.List;
+import java.util.Map;
+import java.util.Objects;
 import java.util.concurrent.TimeUnit;
 import java.util.function.BiConsumer;
 import java.util.function.Predicate;
+import java.util.stream.Collectors;
 import java.util.stream.Stream;
 
 import static it.aboutbits.postgresql._support.testdata.base.TestDataCreator.randomKubernetesNameSuffix;
@@ -1177,6 +1183,138 @@ class RoleReconcilerTest {
         await().atMost(Duration.ofSeconds(5))
                 .pollInterval(Duration.ofMillis(100))
                 .until(() -> !roleService.roleExists(dsl, role.getSpec()));
+    }
+
+    @Test
+    @DisplayName("When the flags of a Role are set to null, the Role should get the default flags")
+    void nullFlagValues_keepDefaults() {
+        // given
+        var clusterConnection = given.one()
+                .clusterConnection()
+                .withName("test-role-null-flag-values")
+                .returnFirst();
+
+        var dsl = postgreSQLContextFactory.getDSLContext(clusterConnection);
+
+        var roleName = "test-role-null-flag-values";
+
+        var role = given.one()
+                .role()
+                .withName(roleName)
+                .withClusterConnectionName(clusterConnection.getMetadata().getName())
+                .returnFirst();
+
+        role.getSpec().getFlags().setInherit(false);
+        role.getSpec().getFlags().setConnectionLimit(10);
+
+        applyRole(role);
+
+        // precondition: the role has values other than the defaults
+        assertThat(getRoleFlagValue(dsl, roleName, PG_ROLES.ROLINHERIT)).isFalse();
+        assertThat(getRoleFlagValue(dsl, roleName, PG_ROLES.ROLCONNLIMIT)).isEqualTo(10);
+
+        // when
+        var reconciled = patchRoleWithNull(
+                role,
+                "/spec/flags/inherit",
+                "/spec/flags/connectionLimit",
+                "/spec/flags/inRole",
+                "/spec/flags/role"
+        );
+
+        // then: the API server removes a null for a primitive flag, and stores a null for a list
+        var storedFlags = (Map<?, ?>) Objects.requireNonNull(storedSpec(role).get("flags"));
+        assertThat(storedFlags.containsKey("inherit")).isFalse();
+        assertThat(storedFlags.containsKey("connectionLimit")).isFalse();
+        assertThat(storedFlags.containsKey("inRole")).isTrue();
+        assertThat(storedFlags.get("inRole")).isNull();
+        assertThat(storedFlags.containsKey("role")).isTrue();
+        assertThat(storedFlags.get("role")).isNull();
+
+        // and: the role gets the defaults
+        assertThat(reconciled.getStatus().getPhase()).isEqualTo(CRPhase.READY);
+        assertThat(getRoleFlagValue(dsl, roleName, PG_ROLES.ROLINHERIT)).isTrue();
+        assertThat(getRoleFlagValue(dsl, roleName, PG_ROLES.ROLCONNLIMIT)).isEqualTo(-1);
+    }
+
+    @Test
+    @DisplayName("When the flags of a Role are null, the Role should get the default flags")
+    void nullFlags_keepsDefaultFlags() {
+        // given
+        var clusterConnection = given.one()
+                .clusterConnection()
+                .withName("test-role-null-flags")
+                .returnFirst();
+
+        var dsl = postgreSQLContextFactory.getDSLContext(clusterConnection);
+
+        var roleName = "test-role-null-flags";
+
+        var role = given.one()
+                .role()
+                .withName(roleName)
+                .withClusterConnectionName(clusterConnection.getMetadata().getName())
+                .returnFirst();
+
+        role.getSpec().getFlags().setConnectionLimit(10);
+
+        applyRole(role);
+
+        // precondition: the role has a value other than the default
+        assertThat(getRoleFlagValue(dsl, roleName, PG_ROLES.ROLCONNLIMIT)).isEqualTo(10);
+
+        // when
+        var reconciled = patchRoleWithNull(role, "/spec/flags");
+
+        // then: the API server stores the null
+        var spec = storedSpec(role);
+        assertThat(spec.containsKey("flags")).isTrue();
+        assertThat(spec.get("flags")).isNull();
+
+        // and: the role gets the default flags
+        assertThat(reconciled.getStatus().getPhase()).isEqualTo(CRPhase.READY);
+        assertThat(getRoleFlagValue(dsl, roleName, PG_ROLES.ROLCONNLIMIT)).isEqualTo(-1);
+    }
+
+    /// Sets each path to `null` with a JSON patch, as a manifest with an empty value does. A merge patch or a
+    /// server-side apply would remove the field instead.
+    private Role patchRoleWithNull(
+            Role role,
+            String... paths
+    ) {
+        var namespace = role.getMetadata().getNamespace();
+        var name = role.getMetadata().getName();
+
+        var operations = Arrays.stream(paths)
+                .map(path -> "{\"op\":\"add\",\"path\":\"%s\",\"value\":null}".formatted(path))
+                .collect(Collectors.joining(",", "[", "]"));
+
+        var patched = kubernetesClient.resources(Role.class)
+                .inNamespace(namespace)
+                .withName(name)
+                .patch(PatchContext.of(PatchType.JSON), operations);
+
+        var generation = patched.getMetadata().getGeneration();
+
+        //noinspection ConstantConditions
+        return kubernetesClient.resources(Role.class)
+                .inNamespace(namespace)
+                .withName(name)
+                .waitUntilCondition(
+                        r -> r.getStatus() != null && r.getStatus().getObservedGeneration() >= generation,
+                        5,
+                        TimeUnit.SECONDS
+                );
+    }
+
+    /// The `spec` as the API server stores it, without the defaults of the Java classes.
+    private Map<?, ?> storedSpec(Role role) {
+        var stored = kubernetesClient.genericKubernetesResources(role.getApiVersion(), role.getKind())
+                .inNamespace(role.getMetadata().getNamespace())
+                .withName(role.getMetadata().getName())
+                .get();
+
+        return (Map<?, ?>) Objects.requireNonNull(stored.getAdditionalProperties().get("spec"));
     }
 
     private static <T> @Nullable T getRoleFlagValue(

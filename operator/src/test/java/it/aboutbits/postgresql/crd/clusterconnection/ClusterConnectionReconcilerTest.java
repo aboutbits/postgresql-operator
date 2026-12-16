@@ -2,6 +2,8 @@ package it.aboutbits.postgresql.crd.clusterconnection;
 
 import io.fabric8.kubernetes.client.KubernetesClient;
 import io.fabric8.kubernetes.client.KubernetesClientException;
+import io.fabric8.kubernetes.client.dsl.base.PatchContext;
+import io.fabric8.kubernetes.client.dsl.base.PatchType;
 import io.quarkus.test.junit.QuarkusTest;
 import it.aboutbits.postgresql._support.testdata.base.TestUtil;
 import it.aboutbits.postgresql._support.testdata.persisted.Given;
@@ -26,10 +28,12 @@ import java.nio.file.Files;
 import java.time.OffsetDateTime;
 import java.time.ZoneOffset;
 import java.time.temporal.ChronoUnit;
+import java.util.Map;
 import java.util.Objects;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicReference;
 
+import static it.aboutbits.postgresql.core.ReclaimPolicy.DELETE;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatNoException;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
@@ -203,6 +207,63 @@ class ClusterConnectionReconcilerTest {
         // then
         assertThat(updatedClusterConnection.getStatus().getPhase()).isEqualTo(CRPhase.READY);
         assertThat(updatedClusterConnection.getStatus().getMessage()).startsWith("PostgreSQL");
+    }
+
+    @Test
+    @DisplayName("When the parameters of a ClusterConnection are null, the connection should work without parameters")
+    void nullParameters_setsReady() {
+        // given
+        var clusterConnection = given.one()
+                .clusterConnection()
+                .withName("test-connection-null-parameters")
+                .returnFirst();
+
+        var namespace = clusterConnection.getMetadata().getNamespace();
+        var name = clusterConnection.getMetadata().getName();
+
+        // when: a JSON patch stores the null, as a manifest with an empty value does
+        var patched = kubernetesClient.resources(ClusterConnection.class)
+                .inNamespace(namespace)
+                .withName(name)
+                .patch(
+                        PatchContext.of(PatchType.JSON),
+                        "[{\"op\":\"add\",\"path\":\"/spec/parameters\",\"value\":null}]"
+                );
+
+        var generation = patched.getMetadata().getGeneration();
+
+        // precondition: the API server stores the null
+        var stored = kubernetesClient.genericKubernetesResources(patched.getApiVersion(), patched.getKind())
+                .inNamespace(namespace)
+                .withName(name)
+                .get();
+
+        var storedSpec = (Map<?, ?>) Objects.requireNonNull(stored.getAdditionalProperties().get("spec"));
+        assertThat(storedSpec.containsKey("parameters")).isTrue();
+        assertThat(storedSpec.get("parameters")).isNull();
+
+        // then
+        //noinspection ConstantConditions
+        var reconciled = kubernetesClient.resources(ClusterConnection.class)
+                .inNamespace(namespace)
+                .withName(name)
+                .waitUntilCondition(
+                        c -> c.getStatus() != null && c.getStatus().getObservedGeneration() >= generation,
+                        5,
+                        TimeUnit.SECONDS
+                );
+
+        assertThat(reconciled.getStatus().getPhase()).isEqualTo(CRPhase.READY);
+
+        // and: a resource that uses the ClusterConnection reads it without its parameters
+        var schema = given.one()
+                .schema()
+                .withClusterConnectionName(name)
+                .withDatabase(reconciled.getSpec().getDatabase())
+                .withReclaimPolicy(DELETE)
+                .returnFirst();
+
+        assertThat(schema.getStatus().getPhase()).isEqualTo(CRPhase.READY);
     }
 
     private ClusterConnection applyClusterConnection(ClusterConnection clusterConnection) {
