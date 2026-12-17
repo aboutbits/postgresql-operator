@@ -34,6 +34,7 @@ import java.util.concurrent.TimeUnit;
 import java.util.function.Predicate;
 import java.util.stream.Stream;
 
+import static it.aboutbits.postgresql._support.testdata.base.TestUtil.dropDatabase;
 import static it.aboutbits.postgresql.core.Privilege.CREATE;
 import static it.aboutbits.postgresql.core.Privilege.EXECUTE;
 import static it.aboutbits.postgresql.core.Privilege.MAINTAIN;
@@ -1855,6 +1856,91 @@ class DefaultPrivilegeReconcilerTest {
         // then
         assertThat(updatedDefaultPrivilege.getStatus().getPhase()).isEqualTo(CRPhase.READY);
         assertThat(updatedDefaultPrivilege.getStatus().getMessage()).isNull();
+    }
+
+    @Test
+    @DisplayName("When the database does not exist, the DefaultPrivilege should be in ERROR, and be READY after the database is created")
+    void createDefaultPrivilege_missingDatabase_setsErrorThenReady() {
+        // given
+        var clusterConnection = given.one()
+                .clusterConnection()
+                .returnFirst();
+
+        var databaseName = "test-default-privilege-missing-database";
+
+        // when
+        var defaultPrivilege = given.one()
+                .defaultPrivilege()
+                .withClusterConnectionName(clusterConnection.getMetadata().getName())
+                .withDatabase(databaseName)
+                .withObjectType(SCHEMA)
+                .withPrivileges(USAGE)
+                .returnFirst();
+
+        // then
+        assertThat(defaultPrivilege.getStatus().getPhase()).isEqualTo(CRPhase.ERROR);
+        assertThat(defaultPrivilege.getStatus().getMessage()).isEqualTo("The database does not exist [database=%s, resource=%s/%s]".formatted(
+                databaseName,
+                defaultPrivilege.getMetadata().getNamespace(),
+                defaultPrivilege.getMetadata().getName()
+        ));
+
+        // when: the database is created, and a spec change triggers the next reconcile
+        given.one()
+                .database()
+                .withClusterConnectionName(clusterConnection.getMetadata().getName())
+                .withName(databaseName)
+                .withReclaimPolicy(DELETE)
+                .returnFirst();
+
+        var generation = defaultPrivilege.getStatus().getObservedGeneration();
+
+        defaultPrivilege.getSpec().setPrivileges(List.of(USAGE, CREATE));
+
+        var updatedDefaultPrivilege = applyDefaultPrivilege(
+                defaultPrivilege,
+                d -> d.getStatus().getObservedGeneration() > generation
+        );
+
+        // then
+        assertThat(updatedDefaultPrivilege.getStatus().getPhase()).isEqualTo(CRPhase.READY);
+        assertThat(updatedDefaultPrivilege.getStatus().getMessage()).isNull();
+    }
+
+    @Test
+    @DisplayName("When the database of a DefaultPrivilege no longer exists, the delete should finish")
+    void deleteDefaultPrivilege_databaseGone_finishes() {
+        // given
+        var clusterConnection = given.one()
+                .clusterConnection()
+                .returnFirst();
+
+        var database = given.one()
+                .database()
+                .withClusterConnectionName(clusterConnection.getMetadata().getName())
+                .withReclaimPolicy(DELETE)
+                .returnFirst();
+
+        var defaultPrivilege = given.one()
+                .defaultPrivilege()
+                .withClusterConnectionName(clusterConnection.getMetadata().getName())
+                .withDatabase(database.getSpec().getName())
+                .withObjectType(SCHEMA)
+                .withPrivileges(USAGE)
+                .returnFirst();
+
+        assertThat(defaultPrivilege.getStatus().getPhase()).isEqualTo(CRPhase.READY);
+
+        dropDatabase(kubernetesClient, database);
+
+        // when
+        kubernetesClient.resources(DefaultPrivilege.class)
+                .resource(defaultPrivilege)
+                .withTimeout(5, TimeUnit.SECONDS)
+                .delete();
+
+        // then
+        assertThat(kubernetesClient.resources(DefaultPrivilege.class).resource(defaultPrivilege).get()).isNull();
     }
 
     private DefaultPrivilege applyDefaultPrivilege(

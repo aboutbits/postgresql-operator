@@ -145,6 +145,14 @@ If `objects` is empty, the grants cover every object of the `objectType` in the 
 So one object that the admin cannot grant on blocks the `Grant`; list the `objects` to leave it out.
 See [Admin privileges](cluster-connection.md#admin-privileges) for the privileges that the admin role needs.
 
+### Missing Database
+
+When the database does not exist, the `Grant` goes to the error status with the message `The database does not exist`, and the operator tries again every 60 seconds.
+This is often only a matter of order, for example a `Database` that the operator creates in a moment.
+
+When no database with this name exists on the server of the `ClusterConnection`, the delete finishes without a revoke, and the operator logs a warning that names the server.
+A dropped database takes its privileges with it. Privileges on a database that was renamed or moved to another server stay.
+
 ### ResourceRef (`clusterRef`)
 
 | Field       | Type     | Description                                                                                        | Required |
