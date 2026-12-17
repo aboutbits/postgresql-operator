@@ -420,7 +420,11 @@ class HelmTest {
 
         // then
         assertThat(renderedResources(renderedOutput, CustomResourceDefinition.class))
-                .hasSameSizeAs(CRD_NAMES);
+                .extracting(crd -> crd.getMetadata().getName())
+                .containsExactlyInAnyOrderElementsOf(CRD_NAMES.stream()
+                        .map(HelmTest::crdFullName)
+                        .toList()
+                );
     }
 
     /// Renders the packaged chart with `helm template`.
