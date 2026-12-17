@@ -1,8 +1,10 @@
 package it.aboutbits.postgresql._support;
 
 import org.jspecify.annotations.NullMarked;
+import org.slf4j.helpers.MessageFormatter;
 
 import java.util.List;
+import java.util.Objects;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.logging.Handler;
 import java.util.logging.LogRecord;
@@ -21,6 +23,24 @@ public final class LogCapture extends Handler implements AutoCloseable {
 
     public List<LogRecord> records() {
         return records;
+    }
+
+    /// Formats a captured record because JUL leaves SLF4J placeholders unformatted until a formatter runs.
+    public static String formattedMessage(LogRecord logRecord) {
+        var message = Objects.requireNonNullElse(logRecord.getMessage(), "");
+        var parameters = logRecord.getParameters();
+        if (parameters == null || parameters.length == 0) {
+            return message;
+        }
+
+        return Objects.requireNonNullElse(MessageFormatter.arrayFormat(message, parameters).getMessage(), "");
+    }
+
+    public static boolean mentions(
+            LogRecord logRecord,
+            String text
+    ) {
+        return formattedMessage(logRecord).contains(text);
     }
 
     @Override

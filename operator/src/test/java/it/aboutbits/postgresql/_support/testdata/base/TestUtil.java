@@ -28,6 +28,23 @@ public final class TestUtil {
         deleteResource(kubernetesClient, ClusterConnection.class);
     }
 
+    /// Deletes the [Database] resource and waits until it is gone; drops the PostgreSQL database only when its
+    /// `reclaimPolicy` is `Delete`.
+    public static void dropDatabase(
+            KubernetesClient kubernetesClient,
+            Database database
+    ) {
+        var databaseResource = kubernetesClient.resources(Database.class)
+                .inNamespace(database.getMetadata().getNamespace())
+                .withName(database.getMetadata().getName());
+
+        databaseResource.delete();
+
+        await().atMost(Duration.ofSeconds(10))
+                .pollInterval(Duration.ofMillis(100))
+                .until(() -> databaseResource.get() == null);
+    }
+
     public static void deleteResource(
             KubernetesClient kubernetesClient,
             Class<? extends HasMetadata> resourceClass
