@@ -46,6 +46,7 @@ import java.util.concurrent.TimeUnit;
 import java.util.function.Predicate;
 import java.util.stream.Stream;
 
+import static it.aboutbits.postgresql._support.testdata.base.TestUtil.dropDatabase;
 import static it.aboutbits.postgresql.core.Privilege.CONNECT;
 import static it.aboutbits.postgresql.core.Privilege.CREATE;
 import static it.aboutbits.postgresql.core.Privilege.EXECUTE;
@@ -4712,6 +4713,91 @@ class GrantReconcilerTest {
         // then
         assertThat(updatedGrant.getStatus().getPhase()).isEqualTo(CRPhase.READY);
         assertThat(updatedGrant.getStatus().getMessage()).isNull();
+    }
+
+    @Test
+    @DisplayName("When the database does not exist, the Grant should be in ERROR, and be READY after the database is created")
+    void createGrant_missingDatabase_setsErrorThenReady() {
+        // given
+        var clusterConnection = given.one()
+                .clusterConnection()
+                .returnFirst();
+
+        var databaseName = "test-grant-missing-database";
+
+        // when
+        var grant = given.one()
+                .grant()
+                .withClusterConnectionName(clusterConnection.getMetadata().getName())
+                .withDatabase(databaseName)
+                .withObjectType(DATABASE)
+                .withPrivileges(CONNECT)
+                .returnFirst();
+
+        // then
+        assertThat(grant.getStatus().getPhase()).isEqualTo(CRPhase.ERROR);
+        assertThat(grant.getStatus().getMessage()).isEqualTo("The database does not exist [database=%s, resource=%s/%s]".formatted(
+                databaseName,
+                grant.getMetadata().getNamespace(),
+                grant.getMetadata().getName()
+        ));
+
+        // when: the database is created, and a spec change triggers the next reconcile
+        given.one()
+                .database()
+                .withClusterConnectionName(clusterConnection.getMetadata().getName())
+                .withName(databaseName)
+                .withReclaimPolicy(DELETE)
+                .returnFirst();
+
+        var generation = grant.getStatus().getObservedGeneration();
+
+        grant.getSpec().setPrivileges(List.of(CONNECT, CREATE));
+
+        var updatedGrant = applyGrant(
+                grant,
+                g -> g.getStatus().getObservedGeneration() > generation
+        );
+
+        // then
+        assertThat(updatedGrant.getStatus().getPhase()).isEqualTo(CRPhase.READY);
+        assertThat(updatedGrant.getStatus().getMessage()).isNull();
+    }
+
+    @Test
+    @DisplayName("When the database of a Grant no longer exists, the delete should finish")
+    void deleteGrant_databaseGone_finishes() {
+        // given
+        var clusterConnection = given.one()
+                .clusterConnection()
+                .returnFirst();
+
+        var database = given.one()
+                .database()
+                .withClusterConnectionName(clusterConnection.getMetadata().getName())
+                .withReclaimPolicy(DELETE)
+                .returnFirst();
+
+        var grant = given.one()
+                .grant()
+                .withClusterConnectionName(clusterConnection.getMetadata().getName())
+                .withDatabase(database.getSpec().getName())
+                .withObjectType(DATABASE)
+                .withPrivileges(CONNECT)
+                .returnFirst();
+
+        assertThat(grant.getStatus().getPhase()).isEqualTo(CRPhase.READY);
+
+        dropDatabase(kubernetesClient, database);
+
+        // when
+        kubernetesClient.resources(Grant.class)
+                .resource(grant)
+                .withTimeout(5, TimeUnit.SECONDS)
+                .delete();
+
+        // then
+        assertThat(kubernetesClient.resources(Grant.class).resource(grant).get()).isNull();
     }
 
     private Grant applyGrant(

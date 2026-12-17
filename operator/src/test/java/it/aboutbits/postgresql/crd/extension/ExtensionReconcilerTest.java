@@ -12,7 +12,6 @@ import it.aboutbits.postgresql.core.BaseReconciler;
 import it.aboutbits.postgresql.core.CRPhase;
 import it.aboutbits.postgresql.core.PostgreSQLContextFactory;
 import it.aboutbits.postgresql.crd.clusterconnection.ClusterConnection;
-import it.aboutbits.postgresql.crd.database.Database;
 import lombok.RequiredArgsConstructor;
 import org.jooq.DSLContext;
 import org.jspecify.annotations.NullMarked;
@@ -24,15 +23,15 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 
 import java.time.Duration;
-import java.util.Arrays;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.concurrent.TimeUnit;
 import java.util.function.Consumer;
 import java.util.function.Function;
 import java.util.logging.Level;
-import java.util.logging.LogRecord;
 
+import static it.aboutbits.postgresql._support.LogCapture.mentions;
+import static it.aboutbits.postgresql._support.testdata.base.TestUtil.dropDatabase;
 import static it.aboutbits.postgresql.core.ReclaimPolicy.DELETE;
 import static it.aboutbits.postgresql.core.ReclaimPolicy.RETAIN;
 import static org.assertj.core.api.Assertions.assertThat;
@@ -452,7 +451,7 @@ class ExtensionReconcilerTest {
             assertThat(extension.getStatus().getInstalledVersion()).isEqualTo("1.8");
 
             // when: the Database resource drops the database
-            dropDatabase(database);
+            dropDatabase(kubernetesClient, database);
 
             var updatedExtension = touchAndApply(extension);
 
@@ -1303,7 +1302,7 @@ class ExtensionReconcilerTest {
 
             assertThat(extension.getStatus().getPhase()).isEqualTo(CRPhase.READY);
 
-            dropDatabase(database);
+            dropDatabase(kubernetesClient, database);
 
             // when / then
             deleteAndWaitUntilGone(extension);
@@ -1420,19 +1419,6 @@ class ExtensionReconcilerTest {
         });
     }
 
-    /// Deletes the Database resource, which drops the database with `reclaimPolicy: Delete`, and waits until it is gone.
-    private void dropDatabase(Database database) {
-        var databaseResource = kubernetesClient.resources(Database.class)
-                .inNamespace(database.getMetadata().getNamespace())
-                .withName(database.getMetadata().getName());
-
-        databaseResource.delete();
-
-        await().atMost(Duration.ofSeconds(10))
-                .pollInterval(Duration.ofMillis(100))
-                .until(() -> databaseResource.get() == null);
-    }
-
     private void waitUntilGone(Extension extension) {
         await().atMost(Duration.ofSeconds(10))
                 .pollInterval(Duration.ofMillis(100))
@@ -1441,15 +1427,6 @@ class ExtensionReconcilerTest {
 
     private @Nullable Extension getExtension(Extension extension) {
         return extensionResource(extension).get();
-    }
-
-    private static boolean mentions(
-            LogRecord logRecord,
-            String resourceName
-    ) {
-        return Arrays.toString(Objects.requireNonNullElse(logRecord.getParameters(), new Object[0]))
-                .contains(resourceName)
-                || Objects.requireNonNullElse(logRecord.getMessage(), "").contains(resourceName);
     }
 
     private record TestDatabase(

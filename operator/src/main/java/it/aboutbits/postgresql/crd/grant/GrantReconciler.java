@@ -9,6 +9,7 @@ import io.javaoperatorsdk.operator.api.reconciler.UpdateControl;
 import it.aboutbits.postgresql.core.BaseReconciler;
 import it.aboutbits.postgresql.core.CRPhase;
 import it.aboutbits.postgresql.core.CRStatus;
+import it.aboutbits.postgresql.core.DatabaseDoesNotExistException;
 import it.aboutbits.postgresql.core.PostgreSQLContextFactory;
 import it.aboutbits.postgresql.core.Privilege;
 import lombok.RequiredArgsConstructor;
@@ -124,16 +125,18 @@ public class GrantReconciler
                             status
                     )
             );
+        } catch (DatabaseDoesNotExistException _) {
+            return handleUserError(
+                    resource,
+                    status,
+                    databaseDoesNotExistMessage(resource, database)
+            );
         } catch (PrivilegesNotAppliedException e) {
-            // An error that the user must fix, not a failure of the operator, so no stack trace
-            setErrorPhase(
+            return handleUserError(
                     resource,
                     status,
                     e.getMessage()
             );
-
-            return UpdateControl.patchStatus(resource)
-                    .rescheduleAfter(Duration.ofSeconds(60));
         } catch (RuntimeException e) {
             return handleError(
                     resource,
@@ -232,6 +235,10 @@ public class GrantReconciler
 
                 assertPrivilegesApplied(tx, resource, Map.of(), revokedPrivileges);
             });
+
+            return DeleteControl.defaultDelete();
+        } catch (DatabaseDoesNotExistException _) {
+            warnDatabaseDoesNotExistOnDelete(resource, clusterConnection, database, "revoke of the privileges");
 
             return DeleteControl.defaultDelete();
         } catch (PrivilegesNotAppliedException e) {

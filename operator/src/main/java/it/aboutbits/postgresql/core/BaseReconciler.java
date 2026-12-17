@@ -135,6 +135,50 @@ public abstract class BaseReconciler<CR extends CustomResource<?, S> & Named, S 
                 .setMessage(message);
     }
 
+    public String databaseDoesNotExistMessage(
+            CR resource,
+            String database
+    ) {
+        return "The database does not exist [database=%s, resource=%s/%s]".formatted(
+                database,
+                resource.getMetadata().getNamespace(),
+                resource.getMetadata().getName()
+        );
+    }
+
+    /// A dropped database holds nothing, but a database that was renamed or moved to another server keeps what the
+    /// skipped statement would remove, so the warning names the server of the [ClusterConnection].
+    public void warnDatabaseDoesNotExistOnDelete(
+            CR resource,
+            ClusterConnection clusterConnection,
+            String database,
+            String skippedStatement
+    ) {
+        var clusterConnectionSpec = clusterConnection.getSpec();
+
+        log.warn(
+                "The database does not exist on the server of the ClusterConnection, so the delete of the {} finishes without the {} [resource={}/{}, spec.database={}, server={}:{}]",
+                resource.getKind(),
+                skippedStatement,
+                resource.getMetadata().getNamespace(),
+                resource.getMetadata().getName(),
+                database,
+                clusterConnectionSpec.getHost(),
+                clusterConnectionSpec.getPort()
+        );
+    }
+
+    public UpdateControl<CR> handleUserError(
+            CR resource,
+            S status,
+            String message
+    ) {
+        setErrorPhase(resource, status, message);
+
+        return UpdateControl.patchStatus(resource)
+                .rescheduleAfter(Duration.ofSeconds(60));
+    }
+
     public <E extends Exception> UpdateControl<CR> handleError(
             CR resource,
             S status,

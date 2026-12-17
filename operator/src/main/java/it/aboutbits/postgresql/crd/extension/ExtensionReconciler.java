@@ -8,6 +8,7 @@ import io.javaoperatorsdk.operator.api.reconciler.Reconciler;
 import io.javaoperatorsdk.operator.api.reconciler.UpdateControl;
 import it.aboutbits.postgresql.core.BaseReconciler;
 import it.aboutbits.postgresql.core.CRPhase;
+import it.aboutbits.postgresql.core.DatabaseDoesNotExistException;
 import it.aboutbits.postgresql.core.PostgreSQLContextFactory;
 import it.aboutbits.postgresql.core.ReclaimPolicy;
 import it.aboutbits.postgresql.crd.extension.ExtensionService.InstalledExtension;
@@ -21,7 +22,6 @@ import java.io.Serial;
 import java.time.Duration;
 import java.util.Objects;
 
-import static it.aboutbits.postgresql.core.SQLUtil.SQL_STATE_DATABASE_DOES_NOT_EXIST;
 import static it.aboutbits.postgresql.core.SQLUtil.SQL_STATE_DEPENDENT_OBJECTS_STILL_EXIST;
 import static it.aboutbits.postgresql.core.SQLUtil.SQL_STATE_DUPLICATE_FUNCTION;
 import static it.aboutbits.postgresql.core.SQLUtil.SQL_STATE_DUPLICATE_OBJECT;
@@ -91,24 +91,17 @@ public class ExtensionReconciler
                             status
                     )
             );
+        } catch (DatabaseDoesNotExistException _) {
+            // Without the database, no extension is installed
+            setInstalledState(status, null, null);
+
+            return handleUserError(resource, status, databaseDoesNotExistMessage(resource, database));
         } catch (ExtensionNotReconcilableException e) {
-            return userError(resource, status, e.getMessage());
+            return handleUserError(resource, status, e.getMessage());
         } catch (RuntimeException e) {
-            if (hasSqlState(e, SQL_STATE_DATABASE_DOES_NOT_EXIST)) {
-                // Without the database, no extension is installed
-                setInstalledState(status, null, null);
-
-                // Often only a matter of order, but also a typo: the next retry shows which one
-                return userError(resource, status, "The database does not exist [database=%s, resource=%s/%s]".formatted(
-                        database,
-                        namespace,
-                        name
-                ));
-            }
-
             if (isUserError(e)) {
                 // PostgreSQL's text names the cause, for example a missing privilege or an object with the same name
-                return userError(resource, status, "%s [resource=%s/%s]".formatted(
+                return handleUserError(resource, status, "%s [resource=%s/%s]".formatted(
                         e.getMessage(),
                         namespace,
                         name
@@ -210,19 +203,11 @@ public class ExtensionReconciler
             extensionService.dropExtension(dsl, spec);
 
             return DeleteControl.defaultDelete();
+        } catch (DatabaseDoesNotExistException _) {
+            warnDatabaseDoesNotExistOnDelete(resource, clusterConnection, database, "drop of the extension");
+
+            return DeleteControl.defaultDelete();
         } catch (RuntimeException e) {
-            if (hasSqlState(e, SQL_STATE_DATABASE_DOES_NOT_EXIST)) {
-                // The extension was dropped together with its database, so there is nothing left to drop
-                log.info(
-                        "The database of the Extension no longer exists, so there is nothing to drop [resource={}/{}, spec.database={}]",
-                        namespace,
-                        name,
-                        database
-                );
-
-                return DeleteControl.defaultDelete();
-            }
-
             var dependentObjects = hasSqlState(e, SQL_STATE_DEPENDENT_OBJECTS_STILL_EXIST);
 
             if (dependentObjects || hasSqlState(e, SQL_STATE_INSUFFICIENT_PRIVILEGE)) {
@@ -263,18 +248,6 @@ public class ExtensionReconciler
             return DeleteControl.noFinalizerRemoval()
                     .rescheduleAfter(Duration.ofSeconds(60));
         }
-    }
-
-    /// An error that the user must fix, not a failure of the operator, so a warning without a stack trace, and a retry.
-    private UpdateControl<Extension> userError(
-            Extension resource,
-            ExtensionStatus status,
-            String message
-    ) {
-        setErrorPhase(resource, status, message);
-
-        return UpdateControl.patchStatus(resource)
-                .rescheduleAfter(Duration.ofSeconds(60));
     }
 
     private static void setInstalledState(
