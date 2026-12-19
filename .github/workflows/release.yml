@@ -39,26 +39,44 @@ jobs:
     permissions:
       contents: write
       packages: write
-    env:
-      # With parallel execution, the configuration cache fails to store the snapshotDependencies of the Axion verifyRelease task
-      GRADLE_OPTS: -Dorg.gradle.parallel=false
     steps:
       - uses: actions/checkout@v7
         with:
+          fetch-depth: 0
           token: ${{ secrets.GH_PERSONAL_ACCESS_TOKEN }}
       - uses: aboutbits/github-actions-base/git-setup@v2
       - uses: aboutbits/github-actions-java/setup-with-gradle@v4
         with:
           java-version: ${{ env.JAVA_VERSION }}
           cache-encryption-key: ${{ secrets.GRADLE_ENCRYPTION_KEY }}
+      # After setup-gradle on purpose: this layer must win over the stale copies in the job's own entry.
+      - name: Take the compiled output and dependencies from the Checks job
+        id: shared-gradle-layers
+        uses: ./.github/actions/shared-gradle-layers
+        with:
+          mode: restore
+      # With parallel execution, the configuration cache fails to store the snapshotDependencies of the Axion verifyRelease task
       - name: Increment version
         env:
           INCREMENT: ${{ inputs.increment }}
-        run: ./gradlew --console=colored createRelease -Prelease.versionIncrementer="increment$INCREMENT"
+        run: >-
+          ./gradlew
+          --console=colored
+          -Dorg.gradle.java.installations.auto-detect=false
+          -Dorg.gradle.java.installations.auto-download=false
+          --no-parallel
+          ${{ steps.shared-gradle-layers.outputs.deps-cache-hit == 'true' && '--offline' || '' }}
+          createRelease
+          -Prelease.versionIncrementer="increment$INCREMENT"
         shell: bash
       - name: Get next package version
         id: nextVersion
-        run: echo "version=$(./gradlew currentVersion -q -Prelease.quiet)" >> $GITHUB_OUTPUT
+        run: >-
+          echo "version=$(./gradlew
+          -Dorg.gradle.java.installations.auto-detect=false
+          -Dorg.gradle.java.installations.auto-download=false
+          ${{ steps.shared-gradle-layers.outputs.deps-cache-hit == 'true' && '--offline' || '' }}
+          currentVersion -q -Prelease.quiet)" >> "$GITHUB_OUTPUT"
         shell: bash
       - name: Generate release notes
         id: releaseNotes
@@ -75,7 +93,14 @@ jobs:
             });
             core.setOutput('body', data.body.trim());
       - name: Build package
-        run: ./gradlew --console=colored build -x test
+        run: >-
+          ./gradlew
+          --console=colored
+          -Dorg.gradle.java.installations.auto-detect=false
+          -Dorg.gradle.java.installations.auto-download=false
+          ${{ steps.shared-gradle-layers.outputs.deps-cache-hit == 'true' && '--offline' || '' }}
+          build
+          -x test
       - uses: aboutbits/github-actions-docker/build-push@v1
         with:
           username: ${{ github.actor }}
@@ -95,7 +120,13 @@ jobs:
           helm push ${{ env.HELM_CHART_NAME }}-${{ steps.nextVersion.outputs.version }}.tgz oci://${{ env.HELM_CHART_REPOSITORY }}
         shell: bash
       - name: Push tag to remote
-        run: ./gradlew --console=colored pushRelease
+        run: >-
+          ./gradlew
+          --console=colored
+          -Dorg.gradle.java.installations.auto-detect=false
+          -Dorg.gradle.java.installations.auto-download=false
+          ${{ steps.shared-gradle-layers.outputs.deps-cache-hit == 'true' && '--offline' || '' }}
+          pushRelease
         shell: bash
       - uses: aboutbits/github-actions-base/github-create-release@v2
         with:
