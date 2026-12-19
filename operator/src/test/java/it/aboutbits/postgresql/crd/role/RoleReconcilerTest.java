@@ -5,6 +5,7 @@ import io.fabric8.kubernetes.client.KubernetesClient;
 import io.fabric8.kubernetes.client.dsl.base.PatchContext;
 import io.fabric8.kubernetes.client.dsl.base.PatchType;
 import io.quarkus.test.junit.QuarkusTest;
+import it.aboutbits.postgresql._support.LogCapture;
 import it.aboutbits.postgresql._support.PostgreSQLPasswordVerifier;
 import it.aboutbits.postgresql._support.testdata.base.TestUtil;
 import it.aboutbits.postgresql._support.testdata.persisted.Given;
@@ -35,15 +36,19 @@ import java.util.Objects;
 import java.util.concurrent.TimeUnit;
 import java.util.function.BiConsumer;
 import java.util.function.Predicate;
+import java.util.logging.Level;
 import java.util.stream.Collectors;
 import java.util.stream.Stream;
 
+import static it.aboutbits.postgresql._support.LogCapture.mentions;
 import static it.aboutbits.postgresql._support.testdata.base.TestDataCreator.randomKubernetesNameSuffix;
+import static it.aboutbits.postgresql._support.testdata.base.TestUtil.deleteWithoutFinalizer;
 import static it.aboutbits.postgresql.core.KubernetesService.SECRET_DATA_BASIC_AUTH_PASSWORD_KEY;
 import static it.aboutbits.postgresql.core.infrastructure.persistence.Tables.PG_ROLES;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.awaitility.Awaitility.await;
 import static org.jooq.impl.DSL.inline;
+import static org.jooq.impl.DSL.name;
 import static org.jooq.impl.DSL.query;
 import static org.jooq.impl.DSL.role;
 import static org.jooq.impl.DSL.val;
@@ -260,33 +265,36 @@ class RoleReconcilerTest {
         var dummySecretRef = new ResourceRef();
         dummySecretRef.setName("dummy");
 
-        // when
-        var role = given.one()
-                .role()
-                .withName(roleName)
-                .withClusterConnectionName(missingClusterName)
-                .withClusterConnectionNamespace(kubernetesClient.getNamespace())
-                .withPasswordSecretRef(dummySecretRef)
-                .returnFirst();
+        var roleResource = kubernetesClient.resources(Role.class)
+                .inNamespace(kubernetesClient.getNamespace())
+                .withName(roleName);
 
-        // then
-        assertThat(role).isNotNull();
-        assertThat(role.getStatus()).isNotNull();
+        try {
+            // when
+            var role = given.one()
+                    .role()
+                    .withName(roleName)
+                    .withClusterConnectionName(missingClusterName)
+                    .withClusterConnectionNamespace(kubernetesClient.getNamespace())
+                    .withPasswordSecretRef(dummySecretRef)
+                    .returnFirst();
 
-        assertThat(role.getStatus().getPhase()).isEqualTo(CRPhase.PENDING);
-        assertThat(role.getStatus().getMessage()).startsWith(
-                "The specified ClusterConnection does not exist"
-        );
-        assertThat(role.getStatus().getLastProbeTime()).isAfter(
-                now
-        );
-        assertThat(role.getStatus().getLastPhaseTransitionTime()).isNull();
+            // then
+            assertThat(role).isNotNull();
+            assertThat(role.getStatus()).isNotNull();
 
-        // We have to manually clean up this as the RoleController#cleanup will always fail as the ClusterConnection does not exist
-        kubernetesClient.resource(role).delete();
-        role.getMetadata().setFinalizers(null);
-        role.getMetadata().setResourceVersion(null);
-        kubernetesClient.resource(role).patch();
+            assertThat(role.getStatus().getPhase()).isEqualTo(CRPhase.PENDING);
+            assertThat(role.getStatus().getMessage()).startsWith(
+                    "The specified ClusterConnection does not exist"
+            );
+            assertThat(role.getStatus().getLastProbeTime()).isAfter(
+                    now
+            );
+            assertThat(role.getStatus().getLastPhaseTransitionTime()).isNull();
+        } finally {
+            // We have to manually clean up this as the RoleController#cleanup will always fail as the ClusterConnection does not exist
+            deleteWithoutFinalizer(roleResource);
+        }
     }
 
     @Test
@@ -1183,6 +1191,103 @@ class RoleReconcilerTest {
         await().atMost(Duration.ofSeconds(5))
                 .pollInterval(Duration.ofMillis(100))
                 .until(() -> !roleService.roleExists(dsl, role.getSpec()));
+    }
+
+    @Test
+    @DisplayName("When a deleted Role still owns objects, it should stay with a clear message and a warning, and be dropped after the objects are gone")
+    void deleteRole_ownsObjects_waitsWithMessage() {
+        // given: the log records of `RoleReconciler`, which writes the failed delete
+        try (var logCapture = new LogCapture(RoleReconciler.class)) {
+            var records = logCapture.records();
+
+            var clusterConnection = given.one()
+                    .clusterConnection()
+                    .withName("test-connection-role-delete-owns-objects")
+                    .returnFirst();
+
+            var role = given.one()
+                    .role()
+                    .withName("test-role-delete-owns-objects")
+                    .withClusterConnectionName(clusterConnection.getMetadata().getName())
+                    .returnFirst();
+
+            var roleResource = kubernetesClient.resources(Role.class)
+                    .inNamespace(role.getMetadata().getNamespace())
+                    .withName(role.getMetadata().getName());
+            var table = name("test_role_delete_owns_objects");
+
+            try (var dsl = postgreSQLContextFactory.getDSLContext(clusterConnection)) {
+                var tableCreated = false;
+                try {
+                    // and: the role owns a table, so PostgreSQL refuses to drop it
+                    dsl.execute("create table {0} (id integer)", table);
+                    tableCreated = true;
+                    dsl.execute("alter table {0} owner to {1}", table, role(role.getSpec().getName()));
+
+                    // when
+                    roleResource.delete();
+
+                    // then
+                    var waitingRole = roleResource.waitUntilCondition(
+                            r -> r != null && r.getStatus() != null && r.getStatus().getMessage() != null
+                                    && r.getStatus().getMessage().startsWith("Deletion failed:"),
+                            10,
+                            TimeUnit.SECONDS
+                    );
+
+                    assertThat(waitingRole.getStatus().getPhase()).isEqualTo(CRPhase.DELETING);
+                    assertThat(waitingRole.getStatus().getMessage())
+                            .contains("cannot be dropped because some objects depend on it")
+                            .contains("owner of table test_role_delete_owns_objects")
+                            .contains("REASSIGN OWNED BY")
+                            .contains("ALTER ... OWNER TO")
+                            .contains("REVOKE")
+                            .contains("only run DROP OWNED BY after reassigning, because it permanently drops all objects still owned by the role in the current database")
+                            .contains("The delete finishes at a later retry, once nothing else blocks it.");
+                    assertThat(roleService.roleExists(dsl, role.getSpec())).isTrue();
+
+                    var resourceName = role.getMetadata().getName();
+
+                    assertThat(records)
+                            .filteredOn(logRecord -> mentions(logRecord, resourceName))
+                            .filteredOn(logRecord -> Objects.requireNonNullElse(logRecord.getMessage(), "").startsWith("Failed to delete Role"))
+                            .isNotEmpty()
+                            .allSatisfy(logRecord -> {
+                                // Level.WARNING has the value of the WARN level of JBoss Logging
+                                assertThat(logRecord.getLevel()).isEqualTo(Level.WARNING);
+                                assertThat(logRecord.getThrown()).isNull();
+                            });
+
+                    // when: the table is gone, and a spec change triggers the next try at once
+                    dsl.execute("drop table {0}", table);
+
+                    roleResource.edit(r -> {
+                        r.getSpec().getFlags().setCreatedb(true);
+                        return r;
+                    });
+
+                    // then
+                    await().atMost(Duration.ofSeconds(10))
+                            .pollInterval(Duration.ofMillis(100))
+                            .until(() -> roleResource.get() == null);
+
+                    assertThat(roleService.roleExists(dsl, role.getSpec())).isFalse();
+                } finally {
+                    // cleanup: in case an assertion failed before the delete finished
+                    try {
+                        if (tableCreated) {
+                            dsl.execute("drop table if exists {0}", table);
+                        }
+                    } finally {
+                        try {
+                            deleteWithoutFinalizer(roleResource);
+                        } finally {
+                            dsl.execute("drop role if exists {0}", role(role.getSpec().getName()));
+                        }
+                    }
+                }
+            }
+        }
     }
 
     @Test

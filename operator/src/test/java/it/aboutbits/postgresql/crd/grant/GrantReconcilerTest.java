@@ -2,9 +2,6 @@ package it.aboutbits.postgresql.crd.grant;
 
 import io.fabric8.kubernetes.client.KubernetesClient;
 import io.fabric8.kubernetes.client.KubernetesClientException;
-import io.fabric8.kubernetes.client.dsl.Resource;
-import io.fabric8.kubernetes.client.dsl.base.PatchContext;
-import io.fabric8.kubernetes.client.dsl.base.PatchType;
 import io.quarkus.test.junit.QuarkusTest;
 import io.quarkus.test.junit.condition.EnabledIfConfig;
 import it.aboutbits.postgresql._support.LogCapture;
@@ -33,7 +30,6 @@ import org.junit.jupiter.params.provider.EnumSource;
 import org.junit.jupiter.params.provider.MethodSource;
 import org.junit.jupiter.params.provider.ValueSource;
 
-import java.net.HttpURLConnection;
 import java.time.Duration;
 import java.time.OffsetDateTime;
 import java.time.ZoneOffset;
@@ -46,6 +42,7 @@ import java.util.concurrent.TimeUnit;
 import java.util.function.Predicate;
 import java.util.stream.Stream;
 
+import static it.aboutbits.postgresql._support.testdata.base.TestUtil.deleteWithoutFinalizer;
 import static it.aboutbits.postgresql._support.testdata.base.TestUtil.dropDatabase;
 import static it.aboutbits.postgresql.core.Privilege.CONNECT;
 import static it.aboutbits.postgresql.core.Privilege.CREATE;
@@ -4856,21 +4853,6 @@ class GrantReconcilerTest {
                     .column("id", SQLDataType.INTEGER)
                     .execute();
         }
-    }
-
-    /// Deletes the Grant and removes its finalizer, for a Grant whose delete never finishes.
-    private static void deleteWithoutFinalizer(Resource<Grant> grants) {
-        grants.delete();
-        try {
-            // A merge patch without a resource version, as the operator patches the status at the same time
-            grants.patch(PatchContext.of(PatchType.JSON_MERGE), "{\"metadata\":{\"finalizers\":null}}");
-        } catch (KubernetesClientException e) {
-            // The delete already finished; a throw would hide the failed assertion of the test and skip its SQL cleanup
-            if (e.getCode() != HttpURLConnection.HTTP_NOT_FOUND) {
-                throw e;
-            }
-        }
-        grants.waitUntilCondition(Objects::isNull, 5, TimeUnit.SECONDS);
     }
 
     /// Creates a login role that owns nothing and does not inherit the owner's privileges, with usage on the schema,
