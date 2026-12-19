@@ -62,10 +62,26 @@ public class PgAvailableExtensionsRecord extends TableRecordImpl<PgAvailableExte
     }
 
     /**
+     * Setter for <code>pg_catalog.pg_available_extensions.location</code>.
+     */
+    public PgAvailableExtensionsRecord setLocation(@Nullable String value) {
+        set(2, value);
+        return this;
+    }
+
+    /**
+     * Getter for <code>pg_catalog.pg_available_extensions.location</code>.
+     */
+    @Nullable
+    public String getLocation() {
+        return (String) get(2);
+    }
+
+    /**
      * Setter for <code>pg_catalog.pg_available_extensions.comment</code>.
      */
     public PgAvailableExtensionsRecord setComment(@Nullable String value) {
-        set(2, value);
+        set(3, value);
         return this;
     }
 
@@ -74,7 +90,7 @@ public class PgAvailableExtensionsRecord extends TableRecordImpl<PgAvailableExte
      */
     @Nullable
     public String getComment() {
-        return (String) get(2);
+        return (String) get(3);
     }
 
     // -------------------------------------------------------------------------
@@ -91,11 +107,12 @@ public class PgAvailableExtensionsRecord extends TableRecordImpl<PgAvailableExte
     /**
      * Create a detached, initialised PgAvailableExtensionsRecord
      */
-    public PgAvailableExtensionsRecord(@Nullable String name, @Nullable String defaultVersion, @Nullable String comment) {
+    public PgAvailableExtensionsRecord(@Nullable String name, @Nullable String defaultVersion, @Nullable String location, @Nullable String comment) {
         super(PgAvailableExtensions.PG_AVAILABLE_EXTENSIONS);
 
         setName(name);
         setDefaultVersion(defaultVersion);
+        setLocation(location);
         setComment(comment);
         resetTouchedOnNotNull();
     }

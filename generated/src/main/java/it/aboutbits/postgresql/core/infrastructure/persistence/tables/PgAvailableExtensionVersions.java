@@ -97,6 +97,12 @@ public class PgAvailableExtensionVersions extends TableImpl<PgAvailableExtension
 
     /**
      * The column
+     * <code>pg_catalog.pg_available_extension_versions.location</code>.
+     */
+    public final TableField<PgAvailableExtensionVersionsRecord, String> LOCATION = createField(DSL.name("location"), SQLDataType.CLOB, this, "");
+
+    /**
+     * The column
      * <code>pg_catalog.pg_available_extension_versions.comment</code>.
      */
     public final TableField<PgAvailableExtensionVersionsRecord, String> COMMENT = createField(DSL.name("comment"), SQLDataType.CLOB, this, "");
