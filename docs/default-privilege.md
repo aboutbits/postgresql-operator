@@ -86,6 +86,14 @@ To restore it, create a global `DefaultPrivilege` for `public` with this privile
 > While a revoked built-in default privilege stays in place, PostgreSQL cannot drop the `owner` role.
 > To delete that `Role`, first delete every `DefaultPrivilege` of the owner, then restore the built-in default privileges in PostgreSQL (for example `alter default privileges for role <owner> grant execute on routines to public`), and delete the `Role` last.
 
+### Missing Database
+
+When the database does not exist, the `DefaultPrivilege` goes to the error status with the message `The database does not exist`, and the operator tries again every 60 seconds.
+This is often only a matter of order, for example a `Database` that the operator creates in a moment.
+
+When no database with this name exists on the server of the `ClusterConnection`, the delete finishes without a revoke, and the operator logs a warning that names the server.
+A dropped database takes its default privileges with it. Default privileges on a database that was renamed or moved to another server stay.
+
 ### ResourceRef (`clusterRef`)
 
 | Field       | Type     | Description                                                                                        | Required |
