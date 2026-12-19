@@ -96,6 +96,17 @@ See [ClusterConnection](cluster-connection.md#admin-privileges) for the full lis
 - On PostgreSQL 16 and later, the admin can only alter roles on which it holds `ADMIN OPTION`. Roles created by the operator qualify. Roles created by another user do not, unless that user grants the admin `ADMIN OPTION`.
 - On PostgreSQL 16 and later, the admin becomes a member of each role it creates. The operator did not request this membership and cannot revoke it, so `flags.role` ignores the admin unless the spec names it.
 
+### Delete
+
+The delete of a `Role` runs `DROP ROLE`. PostgreSQL refuses it while the role still owns objects or holds privileges in any database, for example a table, a privilege granted by hand, or default privileges of the role as owner.
+The resource then stays in the deleting status. The message lists the dependent objects in the database of the `ClusterConnection`, and for each other database only their number. The operator tries again every 60 seconds.
+To see the objects in another database, connect to that database.
+If `Grant` or `DefaultPrivilege` resources still name the role, delete them first: their delete revokes their privileges. The delete of the `Role` finishes at a later retry, once nothing else blocks it.
+For anything that remains in each database, reassign every object you want to keep first — for example with `REASSIGN OWNED BY <role> TO <new owner>` or targeted `ALTER ... OWNER TO` statements — and revoke leftover privileges with `REVOKE`.
+Only run `DROP OWNED BY <role>` after reassigning every object you want to keep, because `DROP OWNED BY` permanently drops every object still owned by the role in the current database as well as revoking its privileges. See also the note in [DefaultPrivilege](default-privilege.md).
+
+A non-superuser admin needs `CREATEROLE` to drop a role, and on PostgreSQL 16 and later also `ADMIN OPTION` on the role (see [Non-superuser admins](#non-superuser-admins)). Only a superuser can drop a superuser role. When PostgreSQL refuses `DROP ROLE` for missing privileges, the message says so and the operator tries again every 60 seconds.
+
 ### Example
 
 ```yaml

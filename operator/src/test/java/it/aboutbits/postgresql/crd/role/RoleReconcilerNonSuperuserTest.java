@@ -3,6 +3,8 @@ package it.aboutbits.postgresql.crd.role;
 import io.fabric8.kubernetes.api.model.SecretBuilder;
 import io.fabric8.kubernetes.client.KubernetesClient;
 import io.quarkus.test.junit.QuarkusTest;
+import io.quarkus.test.junit.condition.EnabledIfConfig;
+import it.aboutbits.postgresql._support.LogCapture;
 import it.aboutbits.postgresql._support.PostgreSQLPasswordVerifier;
 import it.aboutbits.postgresql._support.testdata.base.TestUtil;
 import it.aboutbits.postgresql._support.testdata.persisted.Given;
@@ -24,8 +26,11 @@ import java.util.List;
 import java.util.Objects;
 import java.util.concurrent.TimeUnit;
 import java.util.function.BiConsumer;
+import java.util.logging.Level;
 import java.util.stream.Stream;
 
+import static it.aboutbits.postgresql._support.LogCapture.mentions;
+import static it.aboutbits.postgresql._support.testdata.base.TestUtil.deleteWithoutFinalizer;
 import static it.aboutbits.postgresql.core.KubernetesService.SECRET_DATA_BASIC_AUTH_PASSWORD_KEY;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.awaitility.Awaitility.await;
@@ -376,6 +381,79 @@ class RoleReconcilerNonSuperuserTest {
                 roleName,
                 "abc"
         )).isTrue();
+    }
+
+    @Test
+    @EnabledIfConfig(
+            named = "test.postgresql-major-version",
+            matches = "1[6-9]|[2-9][0-9]",
+            disabledReason = "On PostgreSQL 15, CREATEROLE lets the admin drop every role that is not a superuser"
+    )
+    @DisplayName("When the admin may not drop a Role, the delete should wait with a clear message and a warning")
+    void nonSuperuserAdmin_deleteWithoutAdminOption_waitsWithMessage() {
+        // given: the log records of `RoleReconciler`, which writes the failed delete
+        try (var logCapture = new LogCapture(RoleReconciler.class)) {
+            var records = logCapture.records();
+
+            var rootConnection = givenRootClusterConnection("test-connection-root-delete-denied");
+
+            try (var rootDsl = postgreSQLContextFactory.getDSLContext(rootConnection)) {
+                var adminConnection = givenNonSuperuserClusterConnection(rootDsl, "test-connection-non-superuser-delete-denied");
+
+                var roleName = "test-non-superuser-role-delete-denied";
+
+                // The resource is known before it exists, so that the cleanup also runs when its creation fails
+                var roleResource = kubernetesClient.resources(Role.class)
+                        .inNamespace(kubernetesClient.getNamespace())
+                        .withName(roleName);
+
+                // and: the superuser creates the role, so the admin holds no ADMIN OPTION on it and may not drop it
+                rootDsl.execute("create role {0}", role(roleName));
+
+                try {
+                    given.one()
+                            .role()
+                            .withName(roleName)
+                            .withClusterConnectionName(adminConnection.getMetadata().getName())
+                            .returnFirst();
+
+                    // when
+                    roleResource.delete();
+
+                    // then
+                    var waitingRole = roleResource.waitUntilCondition(
+                            r -> r != null && r.getStatus() != null && r.getStatus().getMessage() != null
+                                    && r.getStatus().getMessage().startsWith("Deletion failed:"),
+                            10,
+                            TimeUnit.SECONDS
+                    );
+
+                    assertThat(waitingRole.getStatus().getPhase()).isEqualTo(CRPhase.DELETING);
+                    assertThat(waitingRole.getStatus().getMessage())
+                            .contains("permission denied to drop role")
+                            .contains("A non-superuser needs CREATEROLE (and on PostgreSQL 16 and later, ADMIN OPTION on the role)")
+                            .contains("only a superuser can drop a superuser role")
+                            .doesNotContain("REASSIGN OWNED BY");
+
+                    assertThat(records)
+                            .filteredOn(logRecord -> mentions(logRecord, roleName))
+                            .filteredOn(logRecord -> Objects.requireNonNullElse(logRecord.getMessage(), "").startsWith("Failed to delete Role"))
+                            .isNotEmpty()
+                            .allSatisfy(logRecord -> {
+                                // Level.WARNING has the value of the WARN level of JBoss Logging
+                                assertThat(logRecord.getLevel()).isEqualTo(Level.WARNING);
+                                assertThat(logRecord.getThrown()).isNull();
+                            });
+                } finally {
+                    // cleanup: the delete never finishes, as the admin may not drop the role
+                    try {
+                        deleteWithoutFinalizer(roleResource);
+                    } finally {
+                        rootDsl.execute("drop role if exists {0}", role(roleName));
+                    }
+                }
+            }
+        }
     }
 
     private static Stream<Arguments> provideSuperuserOnlyFlags() {

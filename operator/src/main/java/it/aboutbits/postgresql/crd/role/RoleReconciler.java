@@ -23,6 +23,7 @@ import it.aboutbits.postgresql.core.PostgreSQLAuthenticationService;
 import it.aboutbits.postgresql.core.PostgreSQLContextFactory;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
+import org.jooq.CloseableDSLContext;
 import org.jooq.DSLContext;
 import org.jspecify.annotations.NullMarked;
 import org.jspecify.annotations.Nullable;
@@ -31,6 +32,10 @@ import java.time.Duration;
 import java.util.List;
 import java.util.Objects;
 import java.util.stream.Collectors;
+
+import static it.aboutbits.postgresql.core.SQLUtil.SQL_STATE_DEPENDENT_OBJECTS_STILL_EXIST;
+import static it.aboutbits.postgresql.core.SQLUtil.SQL_STATE_INSUFFICIENT_PRIVILEGE;
+import static it.aboutbits.postgresql.core.SQLUtil.hasSqlState;
 
 @Slf4j
 @AdditionalRBACRules({
@@ -200,28 +205,93 @@ public class RoleReconciler
 
         var clusterConnection = clusterConnectionOptional.get();
 
-        try (var dsl = contextFactory.getDSLContext(clusterConnection)) {
-            roleService.dropRole(dsl, spec);
+        CloseableDSLContext dsl;
 
-            return DeleteControl.defaultDelete();
+        try {
+            dsl = contextFactory.getDSLContext(clusterConnection);
         } catch (RuntimeException e) {
-            log.error(
-                    "Failed to delete Role [resource=%s/%s, spec.name=%s, status.phase=%s]".formatted(
-                            namespace,
-                            name,
-                            spec.getName(),
-                            status.getPhase()
-                    ),
-                    e
-            );
-
-            status.setMessage("Deletion failed: %s".formatted(e.getMessage()));
-
-            context.getClient().resource(resource).patchStatus();
-
-            return DeleteControl.noFinalizerRemoval()
-                    .rescheduleAfter(Duration.ofSeconds(60));
+            // A refused connection is no refusal of DROP ROLE, also with SQLSTATE 42501, so it gets no hint
+            return deletionFailed(resource, status, context, e);
         }
+
+        RuntimeException dropError = null;
+
+        try (dsl) {
+            try {
+                roleService.dropRole(dsl, spec);
+            } catch (RuntimeException e) {
+                // Kept for after the close, so that only an error of DROP ROLE gets a hint
+                dropError = e;
+            }
+        } catch (RuntimeException e) {
+            // An error of the close is the error only when DROP ROLE succeeded
+            if (dropError == null) {
+                return deletionFailed(resource, status, context, e);
+            }
+
+            dropError.addSuppressed(e);
+        }
+
+        if (dropError == null) {
+            return DeleteControl.defaultDelete();
+        }
+
+        var dependentObjects = hasSqlState(dropError, SQL_STATE_DEPENDENT_OBJECTS_STILL_EXIST);
+
+        if (!dependentObjects && !hasSqlState(dropError, SQL_STATE_INSUFFICIENT_PRIVILEGE)) {
+            return deletionFailed(resource, status, context, dropError);
+        }
+
+        // An error that the user must fix, not a failure of the operator, so no stack trace
+        log.warn(
+                "Failed to delete Role [resource={}/{}, spec.name={}, status.phase={}, message={}]",
+                namespace,
+                name,
+                spec.getName(),
+                status.getPhase(),
+                dropError.getMessage()
+        );
+
+        // For dependent objects, PostgreSQL's text lists them in the connected database, and only their number for each other database
+        var fix = dependentObjects
+                ? "The role still owns objects or holds privileges. In each database, reassign every object you want to keep (for example with REASSIGN OWNED BY or ALTER ... OWNER TO) and revoke its privileges with REVOKE; only run DROP OWNED BY after reassigning, because it permanently drops all objects still owned by the role in the current database. The delete finishes at a later retry, once nothing else blocks it."
+                : "The ClusterConnection user may not drop the role. A non-superuser needs CREATEROLE (and on PostgreSQL 16 and later, ADMIN OPTION on the role); only a superuser can drop a superuser role.";
+
+        status.setMessage("Deletion failed: %s%n%s".formatted(
+                dropError.getMessage(),
+                fix
+        ));
+
+        context.getClient().resource(resource).patchStatus();
+
+        return DeleteControl.noFinalizerRemoval()
+                .rescheduleAfter(Duration.ofSeconds(60));
+    }
+
+    /// Logs the failed delete with its stack trace, writes the error to the status, and keeps the finalizer, so that the
+    /// delete is tried again after 60 seconds.
+    private static DeleteControl deletionFailed(
+            Role resource,
+            RoleStatus status,
+            Context<Role> context,
+            RuntimeException e
+    ) {
+        log.error(
+                "Failed to delete Role [resource=%s/%s, spec.name=%s, status.phase=%s]".formatted(
+                        resource.getMetadata().getNamespace(),
+                        resource.getMetadata().getName(),
+                        resource.getSpec().getName(),
+                        status.getPhase()
+                ),
+                e
+        );
+
+        status.setMessage("Deletion failed: %s".formatted(e.getMessage()));
+
+        context.getClient().resource(resource).patchStatus();
+
+        return DeleteControl.noFinalizerRemoval()
+                .rescheduleAfter(Duration.ofSeconds(60));
     }
 
     /// Watches for [Secret] changes to trigger reconciliation for dependent [Role] resources.
