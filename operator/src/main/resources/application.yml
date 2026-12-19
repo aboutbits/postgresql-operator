@@ -29,7 +29,7 @@ quarkus:
   datasource:
     devservices:
       enabled: true
-      image-name: postgres:18
+      image-name: postgres:19
       username: root
       password: password
       reuse: false

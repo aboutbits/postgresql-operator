@@ -6,7 +6,7 @@ AboutBits PostgreSQL Operator is a Kubernetes operator that helps you manage Pos
 
 | Component      | Supported Versions |
 |----------------|--------------------|
-| **PostgreSQL** | 15, 16, 17, 18     |
+| **PostgreSQL** | 15, 16, 17, 18, 19 |
 | **Kubernetes** | 1.29+              |
 
 > **Note:** Kubernetes 1.29+ is required due to the use of CRD CEL validations (GA in 1.29, Beta in 1.25).
