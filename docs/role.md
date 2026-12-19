@@ -84,6 +84,8 @@ The fingerprint is a keyed hash. It is not a password hash with a work factor, s
 
 If the Secret already contains an `MD5` or `SCRAM-SHA-256` verifier, the operator forwards it unchanged in both modes.
 
+Since PostgreSQL 18, `CREATE ROLE` and `ALTER ROLE` warn when they set an `MD5` password; since PostgreSQL 19, PostgreSQL also warns after every successful `MD5` login (`md5_password_warnings`), and a later PostgreSQL version removes `MD5` passwords. To move a role off `MD5`, put a `SCRAM-SHA-256` verifier into the Secret (which works in both modes regardless of the server's `password_encryption`), or put the cleartext password into the Secret and use `passwordEncryption: scram-sha-256`. If a role already uses `server` mode with a cleartext password in the Secret, changing the server's `password_encryption` to `scram-sha-256` alone does not change the password fingerprint, so the operator skips `ALTER ROLE ... PASSWORD`: either switch `passwordEncryption` to `scram-sha-256`, or rotate the Secret to a new cleartext password after updating `password_encryption`.
+
 **Note:**
 A pre-hashed password bypasses server-side password policies. The `credcheck` extension rejects it unless `credcheck.encrypted_password_allowed` is on. For example a Cloud SQL password policy does not apply to hashed passwords. Set `passwordEncryption: server` when such a policy must apply.
 

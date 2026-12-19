@@ -34,7 +34,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        postgres-version: [ 15, 16, 17, 18 ]
+        postgres-version: [ 15, 16, 17, 18, 19 ]
     steps:
       - uses: actions/checkout@v7
         with:
@@ -50,3 +50,11 @@ jobs:
           :operator:test
           --fail-fast
           -Dquarkus.test.profile=test-pg${{ matrix.postgres-version }}
+      - name: Smoke test default Dev Services
+        if: matrix.postgres-version == 19
+        run: >-
+          ./gradlew
+          --console=colored
+          :operator:test
+          --rerun
+          --tests it.aboutbits.postgresql.crd.clusterconnection.ClusterConnectionReconcilerTest.testDatabase_matchesConfiguredMajorVersion

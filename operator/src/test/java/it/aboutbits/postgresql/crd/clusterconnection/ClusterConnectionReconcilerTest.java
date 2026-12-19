@@ -4,6 +4,7 @@ import io.fabric8.kubernetes.client.KubernetesClient;
 import io.fabric8.kubernetes.client.KubernetesClientException;
 import io.fabric8.kubernetes.client.dsl.base.PatchContext;
 import io.fabric8.kubernetes.client.dsl.base.PatchType;
+import io.quarkus.runtime.configuration.ConfigUtils;
 import io.quarkus.test.junit.QuarkusTest;
 import it.aboutbits.postgresql._support.testdata.base.TestUtil;
 import it.aboutbits.postgresql._support.testdata.persisted.Given;
@@ -30,6 +31,7 @@ import java.time.ZoneOffset;
 import java.time.temporal.ChronoUnit;
 import java.util.Map;
 import java.util.Objects;
+import java.util.Optional;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicReference;
 
@@ -54,6 +56,12 @@ class ClusterConnectionReconcilerTest {
 
     @ConfigProperty(name = "quarkus.datasource.devservices.password")
     private final String dbPassword;
+
+    @ConfigProperty(name = "test.postgresql-major-version")
+    private final int expectedMajorVersion;
+
+    @ConfigProperty(name = "quarkus.datasource.jdbc.port")
+    private final Optional<Integer> composeDatabasePort;
 
     @BeforeEach
     void resetEnvironment() {
@@ -264,6 +272,30 @@ class ClusterConnectionReconcilerTest {
                 .returnFirst();
 
         assertThat(schema.getStatus().getPhase()).isEqualTo(CRPhase.READY);
+    }
+
+    @Test
+    @DisplayName("The test PostgreSQL server should match test.postgresql-major-version")
+    void testDatabase_matchesConfiguredMajorVersion() {
+        // given
+        var clusterConnection = given.one()
+                .clusterConnection()
+                .returnFirst();
+
+        // when / then
+        assertThat(clusterConnection.getStatus().getPhase()).isEqualTo(CRPhase.READY);
+        if (ConfigUtils.getProfiles().stream().anyMatch(profile -> profile.startsWith("test-pg"))) {
+            assertThat(composeDatabasePort).contains(clusterConnection.getSpec().getPort());
+        } else {
+            assertThat(composeDatabasePort).isEmpty();
+        }
+        try (var dsl = postgreSQLContextFactory.getDSLContext(clusterConnection)) {
+            var actualMajorVersion = dsl.connectionResult(
+                    connection -> connection.getMetaData().getDatabaseMajorVersion()
+            );
+
+            assertThat(actualMajorVersion).isEqualTo(expectedMajorVersion);
+        }
     }
 
     private ClusterConnection applyClusterConnection(ClusterConnection clusterConnection) {

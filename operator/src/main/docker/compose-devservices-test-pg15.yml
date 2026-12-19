@@ -5,7 +5,7 @@ services:
     tmpfs:
       - /var/lib/postgresql/data:rw,async,noatime
     healthcheck:
-      test: pg_isready -U root -d dummy
+      test: pg_isready -h 127.0.0.1 -p 5432 -U root -d dummy
       interval: 3s
       timeout: 3s
       retries: 3
