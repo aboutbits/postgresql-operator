@@ -60,16 +60,20 @@ Alternatively, install the Helm chart from the release asset:
 helm install postgresql-operator https://github.com/aboutbits/postgresql-operator/releases/download/v0.8.3/postgresql-operator-0.8.3.tgz
 ```
 
-With the Helm chart, the Custom Resource Definitions (CRDs) are installed automatically.  
+With the Helm chart, the Custom Resource Definitions (CRDs) are installed automatically on the first install (`helm upgrade` does not install or update CRDs).  
 However, if you deploy the operator directly from the OCI image, the CRDs are not automatically applied and must be installed separately.  
 See the release notes for the [latest version](https://github.com/aboutbits/postgresql-operator/releases/latest) for more information.
+
+## Upgrading
+
+See [UPGRADING.md](UPGRADING.md).
 
 ## Usage
 
 This operator allows you to manage PostgreSQL resources using Kubernetes manifests.  
 Further documentation of each Custom Resource can be found here:
 
-- [ClusterConnection](docs/cluster-connection.md) – Define a connection to a PostgreSQL cluster.
+- [ClusterConnection](docs/cluster-connection.md) - Define a connection to a PostgreSQL cluster.
 - [Database](docs/database.md) - Manage databases.
 - [Role](docs/role.md) - Manage roles (users).
 - [Schema](docs/schema.md) - Manage schemas.
