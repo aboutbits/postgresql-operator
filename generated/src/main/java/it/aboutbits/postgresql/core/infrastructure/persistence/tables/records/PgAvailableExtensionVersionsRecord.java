@@ -153,10 +153,28 @@ public class PgAvailableExtensionVersionsRecord extends TableRecordImpl<PgAvaila
 
     /**
      * Setter for
+     * <code>pg_catalog.pg_available_extension_versions.location</code>.
+     */
+    public PgAvailableExtensionVersionsRecord setLocation(@Nullable String value) {
+        set(7, value);
+        return this;
+    }
+
+    /**
+     * Getter for
+     * <code>pg_catalog.pg_available_extension_versions.location</code>.
+     */
+    @Nullable
+    public String getLocation() {
+        return (String) get(7);
+    }
+
+    /**
+     * Setter for
      * <code>pg_catalog.pg_available_extension_versions.comment</code>.
      */
     public PgAvailableExtensionVersionsRecord setComment(@Nullable String value) {
-        set(7, value);
+        set(8, value);
         return this;
     }
 
@@ -166,7 +184,7 @@ public class PgAvailableExtensionVersionsRecord extends TableRecordImpl<PgAvaila
      */
     @Nullable
     public String getComment() {
-        return (String) get(7);
+        return (String) get(8);
     }
 
     // -------------------------------------------------------------------------
@@ -183,7 +201,7 @@ public class PgAvailableExtensionVersionsRecord extends TableRecordImpl<PgAvaila
     /**
      * Create a detached, initialised PgAvailableExtensionVersionsRecord
      */
-    public PgAvailableExtensionVersionsRecord(@Nullable String name, @Nullable String version, @Nullable Boolean superuser, @Nullable Boolean trusted, @Nullable Boolean relocatable, @Nullable String schema, @Nullable String[] requires, @Nullable String comment) {
+    public PgAvailableExtensionVersionsRecord(@Nullable String name, @Nullable String version, @Nullable Boolean superuser, @Nullable Boolean trusted, @Nullable Boolean relocatable, @Nullable String schema, @Nullable String[] requires, @Nullable String location, @Nullable String comment) {
         super(PgAvailableExtensionVersions.PG_AVAILABLE_EXTENSION_VERSIONS);
 
         setName(name);
@@ -193,6 +211,7 @@ public class PgAvailableExtensionVersionsRecord extends TableRecordImpl<PgAvaila
         setRelocatable(relocatable);
         setSchema(schema);
         setRequires(requires);
+        setLocation(location);
         setComment(comment);
         resetTouchedOnNotNull();
     }

@@ -42,6 +42,11 @@ public class PgAvailableExtensions extends AbstractRoutine<java.lang.Void> {
     public static final Parameter<String> DEFAULT_VERSION = Internal.createParameter("default_version", SQLDataType.CLOB, false);
 
     /**
+     * The parameter <code>pg_catalog.pg_available_extensions.location</code>.
+     */
+    public static final Parameter<String> LOCATION = Internal.createParameter("location", SQLDataType.CLOB, false);
+
+    /**
      * The parameter <code>pg_catalog.pg_available_extensions.comment</code>.
      */
     public static final Parameter<String> COMMENT = Internal.createParameter("comment", SQLDataType.CLOB, false);
@@ -54,6 +59,7 @@ public class PgAvailableExtensions extends AbstractRoutine<java.lang.Void> {
 
         addOutParameter(NAME);
         addOutParameter(DEFAULT_VERSION);
+        addOutParameter(LOCATION);
         addOutParameter(COMMENT);
     }
 
@@ -69,6 +75,13 @@ public class PgAvailableExtensions extends AbstractRoutine<java.lang.Void> {
      */
     public String getDefaultVersion() {
         return get(DEFAULT_VERSION);
+    }
+
+    /**
+     * Get the <code>location</code> parameter OUT value from the routine
+     */
+    public String getLocation() {
+        return get(LOCATION);
     }
 
     /**
