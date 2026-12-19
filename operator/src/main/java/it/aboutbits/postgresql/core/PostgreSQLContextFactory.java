@@ -11,6 +11,9 @@ import org.jspecify.annotations.NullMarked;
 
 import java.util.Properties;
 
+import static it.aboutbits.postgresql.core.SQLUtil.SQL_STATE_DATABASE_DOES_NOT_EXIST;
+import static it.aboutbits.postgresql.core.SQLUtil.hasSqlState;
+
 @ApplicationScoped
 @RequiredArgsConstructor
 @NullMarked
@@ -23,14 +26,32 @@ public class PostgreSQLContextFactory {
 
     /// Create a DSLContext with a JDBC connection to the PostgreSQL maintenance database.
     public CloseableDSLContext getDSLContext(ClusterConnection clusterConnection) throws DataAccessException {
-        return getDSLContext(
+        return openDSLContext(
                 clusterConnection,
                 clusterConnection.getSpec().getDatabase()
         );
     }
 
     /// Create a DSLContext with a JDBC connection to the specified database.
+    ///
+    /// @throws DatabaseDoesNotExistException when PostgreSQL refuses the connection because the database does not exist
     public CloseableDSLContext getDSLContext(
+            ClusterConnection clusterConnection,
+            String database
+    ) throws DataAccessException {
+        try {
+            return openDSLContext(clusterConnection, database);
+        } catch (DataAccessException e) {
+            // Only a failed connection proves that the database does not exist: a statement can raise 3D000 too
+            if (hasSqlState(e, SQL_STATE_DATABASE_DOES_NOT_EXIST)) {
+                throw new DatabaseDoesNotExistException(database, e);
+            }
+
+            throw e;
+        }
+    }
+
+    CloseableDSLContext openDSLContext(
             ClusterConnection clusterConnection,
             String database
     ) throws DataAccessException {

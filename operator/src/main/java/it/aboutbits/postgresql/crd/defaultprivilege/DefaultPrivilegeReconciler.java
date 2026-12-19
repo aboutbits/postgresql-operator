@@ -9,6 +9,7 @@ import io.javaoperatorsdk.operator.api.reconciler.UpdateControl;
 import it.aboutbits.postgresql.core.BaseReconciler;
 import it.aboutbits.postgresql.core.CRPhase;
 import it.aboutbits.postgresql.core.CRStatus;
+import it.aboutbits.postgresql.core.DatabaseDoesNotExistException;
 import it.aboutbits.postgresql.core.PostgreSQLContextFactory;
 import it.aboutbits.postgresql.core.Privilege;
 import lombok.RequiredArgsConstructor;
@@ -122,6 +123,12 @@ public class DefaultPrivilegeReconciler
                             status
                     )
             );
+        } catch (DatabaseDoesNotExistException _) {
+            return handleUserError(
+                    resource,
+                    status,
+                    databaseDoesNotExistMessage(resource, database)
+            );
         } catch (RuntimeException e) {
             return handleError(
                     resource,
@@ -211,6 +218,10 @@ public class DefaultPrivilegeReconciler
                     );
                 }
             });
+
+            return DeleteControl.defaultDelete();
+        } catch (DatabaseDoesNotExistException _) {
+            warnDatabaseDoesNotExistOnDelete(resource, clusterConnection, database, "revoke of the default privileges");
 
             return DeleteControl.defaultDelete();
         } catch (RuntimeException e) {

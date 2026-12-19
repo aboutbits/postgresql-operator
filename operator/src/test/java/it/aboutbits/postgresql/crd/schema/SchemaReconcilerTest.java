@@ -17,6 +17,7 @@ import java.time.OffsetDateTime;
 import java.time.ZoneOffset;
 import java.util.concurrent.TimeUnit;
 
+import static it.aboutbits.postgresql._support.testdata.base.TestUtil.dropDatabase;
 import static it.aboutbits.postgresql.core.ReclaimPolicy.DELETE;
 import static org.assertj.core.api.Assertions.assertThat;
 
@@ -173,6 +174,83 @@ class SchemaReconcilerTest {
         assertThat(updatedSchema.getStatus().getPhase()).isEqualTo(CRPhase.READY);
         assertThat(updatedSchema.getStatus().getMessage()).isNull();
         assertThat(schemaService.fetchSchemaOwner(dsl, schema.getSpec())).isEqualTo(initialOwner);
+    }
+
+    @Test
+    @DisplayName("When the database does not exist, the Schema should be in ERROR, and be READY after the database is created")
+    void createSchema_missingDatabase_setsErrorThenReady() {
+        // given
+        var clusterConnection = given.one()
+                .clusterConnection()
+                .returnFirst();
+
+        var databaseName = "test-schema-missing-database";
+
+        // when
+        var schema = given.one()
+                .schema()
+                .withClusterConnectionName(clusterConnection.getMetadata().getName())
+                .withDatabase(databaseName)
+                .returnFirst();
+
+        // then
+        assertThat(schema.getStatus().getPhase()).isEqualTo(CRPhase.ERROR);
+        assertThat(schema.getStatus().getMessage()).isEqualTo("The database does not exist [database=%s, resource=%s/%s]".formatted(
+                databaseName,
+                schema.getMetadata().getNamespace(),
+                schema.getMetadata().getName()
+        ));
+
+        // when: the database is created, and a spec change that needs no SQL statement triggers the next reconcile
+        given.one()
+                .database()
+                .withClusterConnectionName(clusterConnection.getMetadata().getName())
+                .withName(databaseName)
+                .withReclaimPolicy(DELETE)
+                .returnFirst();
+
+        schema.getSpec().setReclaimPolicy(DELETE);
+
+        var updatedSchema = applySchema(schema);
+
+        // then
+        assertThat(updatedSchema.getStatus().getPhase()).isEqualTo(CRPhase.READY);
+        assertThat(updatedSchema.getStatus().getMessage()).isNull();
+    }
+
+    @Test
+    @DisplayName("When the database of a Schema with reclaimPolicy Delete no longer exists, the delete should finish")
+    void deleteSchema_databaseGone_finishes() {
+        // given
+        var clusterConnection = given.one()
+                .clusterConnection()
+                .returnFirst();
+
+        var database = given.one()
+                .database()
+                .withClusterConnectionName(clusterConnection.getMetadata().getName())
+                .withReclaimPolicy(DELETE)
+                .returnFirst();
+
+        var schema = given.one()
+                .schema()
+                .withClusterConnectionName(clusterConnection.getMetadata().getName())
+                .withDatabase(database.getSpec().getName())
+                .withReclaimPolicy(DELETE)
+                .returnFirst();
+
+        assertThat(schema.getStatus().getPhase()).isEqualTo(CRPhase.READY);
+
+        dropDatabase(kubernetesClient, database);
+
+        // when
+        kubernetesClient.resources(Schema.class)
+                .resource(schema)
+                .withTimeout(5, TimeUnit.SECONDS)
+                .delete();
+
+        // then
+        assertThat(kubernetesClient.resources(Schema.class).resource(schema).get()).isNull();
     }
 
     private Schema applySchema(Schema schema) {

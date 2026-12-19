@@ -91,7 +91,13 @@ The resource then stays in the deleting status, and the message names the depend
   **Warning:** This also drops the dependent objects, for example every column of the type `geometry` when you drop `postgis`.
 - Set `reclaimPolicy: Retain`. The operator then deletes only the resource and keeps the extension.
 
-When the database no longer exists, the delete finishes, because the extension was dropped together with the database.
+With `reclaimPolicy: Delete`, when no database with this name exists on the server of the `ClusterConnection`, the delete finishes without `DROP EXTENSION`, and the operator logs a warning that names the server.
+A dropped database takes its extension with it. An extension in a database that was renamed or moved to another server stays.
+
+### Missing Database
+
+When the database does not exist, the `Extension` goes to the error status with the message `The database does not exist`, and the operator tries again every 60 seconds.
+This is often only a matter of order, for example a `Database` that the operator creates in a moment.
 
 ## Existing Extensions
 
