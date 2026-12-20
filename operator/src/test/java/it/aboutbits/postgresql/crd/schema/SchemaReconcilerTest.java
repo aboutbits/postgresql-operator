@@ -1,5 +1,9 @@
 package it.aboutbits.postgresql.crd.schema;
 
+import static it.aboutbits.postgresql._support.testdata.base.TestUtil.dropDatabase;
+import static it.aboutbits.postgresql.core.ReclaimPolicy.DELETE;
+import static org.assertj.core.api.Assertions.assertThat;
+
 import io.fabric8.kubernetes.client.KubernetesClient;
 import io.quarkus.test.junit.QuarkusTest;
 import it.aboutbits.postgresql._support.testdata.base.TestUtil;
@@ -7,19 +11,14 @@ import it.aboutbits.postgresql._support.testdata.persisted.Given;
 import it.aboutbits.postgresql.core.CRPhase;
 import it.aboutbits.postgresql.core.CRStatus;
 import it.aboutbits.postgresql.core.PostgreSQLContextFactory;
+import java.time.OffsetDateTime;
+import java.time.ZoneOffset;
+import java.util.concurrent.TimeUnit;
 import lombok.RequiredArgsConstructor;
 import org.jspecify.annotations.NullMarked;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
-
-import java.time.OffsetDateTime;
-import java.time.ZoneOffset;
-import java.util.concurrent.TimeUnit;
-
-import static it.aboutbits.postgresql._support.testdata.base.TestUtil.dropDatabase;
-import static it.aboutbits.postgresql.core.ReclaimPolicy.DELETE;
-import static org.assertj.core.api.Assertions.assertThat;
 
 @QuarkusTest
 @RequiredArgsConstructor
@@ -71,16 +70,10 @@ class SchemaReconcilerTest {
                 .returnFirst();
 
         // then
-        var expectedStatus = new CRStatus()
-                .setName(schemaName)
-                .updatePhase(CRPhase.READY)
-                .setObservedGeneration(1L);
+        var expectedStatus =
+                new CRStatus().setName(schemaName).updatePhase(CRPhase.READY).setObservedGeneration(1L);
 
-        assertThatSchemaHasExpectedStatus(
-                schema,
-                expectedStatus,
-                now
-        );
+        assertThatSchemaHasExpectedStatus(schema, expectedStatus, now);
 
         var dsl = postgreSQLContextFactory.getDSLContext(clusterConnectionDb);
 
@@ -177,12 +170,11 @@ class SchemaReconcilerTest {
     }
 
     @Test
-    @DisplayName("When the database does not exist, the Schema should be in ERROR, and be READY after the database is created")
+    @DisplayName(
+            "When the database does not exist, the Schema should be in ERROR, and be READY after the database is created")
     void createSchema_missingDatabase_setsErrorThenReady() {
         // given
-        var clusterConnection = given.one()
-                .clusterConnection()
-                .returnFirst();
+        var clusterConnection = given.one().clusterConnection().returnFirst();
 
         var databaseName = "test-schema-missing-database";
 
@@ -195,11 +187,12 @@ class SchemaReconcilerTest {
 
         // then
         assertThat(schema.getStatus().getPhase()).isEqualTo(CRPhase.ERROR);
-        assertThat(schema.getStatus().getMessage()).isEqualTo("The database does not exist [database=%s, resource=%s/%s]".formatted(
-                databaseName,
-                schema.getMetadata().getNamespace(),
-                schema.getMetadata().getName()
-        ));
+        assertThat(schema.getStatus().getMessage())
+                .isEqualTo("The database does not exist [database=%s, resource=%s/%s]"
+                        .formatted(
+                                databaseName,
+                                schema.getMetadata().getNamespace(),
+                                schema.getMetadata().getName()));
 
         // when: the database is created, and a spec change that needs no SQL statement triggers the next reconcile
         given.one()
@@ -222,9 +215,7 @@ class SchemaReconcilerTest {
     @DisplayName("When the database of a Schema with reclaimPolicy Delete no longer exists, the delete should finish")
     void deleteSchema_databaseGone_finishes() {
         // given
-        var clusterConnection = given.one()
-                .clusterConnection()
-                .returnFirst();
+        var clusterConnection = given.one().clusterConnection().returnFirst();
 
         var database = given.one()
                 .database()
@@ -244,13 +235,15 @@ class SchemaReconcilerTest {
         dropDatabase(kubernetesClient, database);
 
         // when
-        kubernetesClient.resources(Schema.class)
+        kubernetesClient
+                .resources(Schema.class)
                 .resource(schema)
                 .withTimeout(5, TimeUnit.SECONDS)
                 .delete();
 
         // then
-        assertThat(kubernetesClient.resources(Schema.class).resource(schema).get()).isNull();
+        assertThat(kubernetesClient.resources(Schema.class).resource(schema).get())
+                .isNull();
     }
 
     private Schema applySchema(Schema schema) {
@@ -259,7 +252,8 @@ class SchemaReconcilerTest {
         schema.getMetadata().setManagedFields(null);
         schema.getMetadata().setResourceVersion(null);
 
-        var applied = kubernetesClient.resources(Schema.class)
+        var applied = kubernetesClient
+                .resources(Schema.class)
                 .inNamespace(namespace)
                 .resource(schema)
                 .serverSideApply();
@@ -267,31 +261,23 @@ class SchemaReconcilerTest {
         var generation = applied.getMetadata().getGeneration();
 
         //noinspection ConstantConditions
-        return kubernetesClient.resources(Schema.class)
+        return kubernetesClient
+                .resources(Schema.class)
                 .inNamespace(namespace)
                 .withName(applied.getMetadata().getName())
                 .waitUntilCondition(
                         s -> s.getStatus() != null && s.getStatus().getObservedGeneration() >= generation,
                         5,
-                        TimeUnit.SECONDS
-                );
+                        TimeUnit.SECONDS);
     }
 
-    private static void assertThatSchemaHasExpectedStatus(
-            Schema schema,
-            CRStatus expectedStatus,
-            OffsetDateTime now
-    ) {
+    private static void assertThatSchemaHasExpectedStatus(Schema schema, CRStatus expectedStatus, OffsetDateTime now) {
         assertThat(schema)
                 .isNotNull()
                 .extracting(Schema::getStatus)
                 .satisfies(status -> {
-                    assertThat(status.getLastProbeTime()).isAfter(
-                            now
-                    );
-                    assertThat(status.getLastPhaseTransitionTime()).isAfter(
-                            now
-                    );
+                    assertThat(status.getLastProbeTime()).isAfter(now);
+                    assertThat(status.getLastPhaseTransitionTime()).isAfter(now);
                 })
                 .usingRecursiveComparison()
                 .ignoringFields("lastProbeTime", "lastPhaseTransitionTime")

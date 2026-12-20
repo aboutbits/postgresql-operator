@@ -1,5 +1,10 @@
 package it.aboutbits.postgresql.crd.extension;
 
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.mockito.Mockito.doThrow;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.when;
+
 import io.fabric8.kubernetes.api.model.ObjectMetaBuilder;
 import io.fabric8.kubernetes.client.KubernetesClient;
 import io.javaoperatorsdk.operator.api.reconciler.Context;
@@ -16,17 +21,9 @@ import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentMatchers;
 
-import static org.assertj.core.api.Assertions.assertThat;
-import static org.mockito.Mockito.doThrow;
-import static org.mockito.Mockito.mock;
-import static org.mockito.Mockito.when;
-
 @NullMarked
-class ExtensionReconcilerErrorTest extends DatabaseReconcilerErrorTestBase<
-        Extension,
-        ExtensionStatus,
-        ExtensionReconciler
-        > {
+class ExtensionReconcilerErrorTest
+        extends DatabaseReconcilerErrorTestBase<Extension, ExtensionStatus, ExtensionReconciler> {
     private static final String RESOURCE_NAME = "test-extension";
 
     @SuppressWarnings("NullAway.Init")
@@ -94,20 +91,17 @@ class ExtensionReconcilerErrorTest extends DatabaseReconcilerErrorTestBase<
 
     @Override
     protected ExtensionReconciler createReconciler(
-            KubernetesClient kubernetesClient,
-            PostgreSQLContextFactory contextFactory
-    ) {
+            KubernetesClient kubernetesClient, PostgreSQLContextFactory contextFactory) {
         extensionService = mock(ExtensionService.class);
 
         return new ExtensionReconciler(extensionService, kubernetesClient, contextFactory);
     }
 
     @Override
-    protected void stubCleanupStatementFailure(
-            CloseableDSLContext dsl,
-            DataAccessException exception
-    ) {
-        doThrow(exception).when(extensionService).dropExtension(ArgumentMatchers.eq(dsl), ArgumentMatchers.any(ExtensionSpec.class));
+    protected void stubCleanupStatementFailure(CloseableDSLContext dsl, DataAccessException exception) {
+        doThrow(exception)
+                .when(extensionService)
+                .dropExtension(ArgumentMatchers.eq(dsl), ArgumentMatchers.any(ExtensionSpec.class));
     }
 
     @Override
@@ -126,8 +120,7 @@ class ExtensionReconcilerErrorTest extends DatabaseReconcilerErrorTestBase<
                 .withName(RESOURCE_NAME)
                 .withNamespace(NAMESPACE)
                 .withGeneration(GENERATION)
-                .build()
-        );
+                .build());
         extension.setSpec(spec);
         extension.setStatus(status);
 
@@ -141,10 +134,7 @@ class ExtensionReconcilerErrorTest extends DatabaseReconcilerErrorTestBase<
 
     private Extension newReadyExtensionWithInstalledState() {
         var extension = newResource(CRPhase.READY);
-        extension.getStatus()
-                .setSchema("public")
-                .setInstalledVersion("1.3")
-                .setDefaultVersion("1.3");
+        extension.getStatus().setSchema("public").setInstalledVersion("1.3").setDefaultVersion("1.3");
 
         return extension;
     }

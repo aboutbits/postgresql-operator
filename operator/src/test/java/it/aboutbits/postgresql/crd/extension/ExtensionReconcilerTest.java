@@ -1,5 +1,15 @@
 package it.aboutbits.postgresql.crd.extension;
 
+import static it.aboutbits.postgresql._support.LogCapture.mentions;
+import static it.aboutbits.postgresql._support.testdata.base.TestUtil.dropDatabase;
+import static it.aboutbits.postgresql.core.ReclaimPolicy.DELETE;
+import static it.aboutbits.postgresql.core.ReclaimPolicy.RETAIN;
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatExceptionOfType;
+import static org.awaitility.Awaitility.await;
+import static org.jooq.impl.DSL.query;
+import static org.jooq.impl.DSL.quotedName;
+
 import io.fabric8.kubernetes.client.KubernetesClient;
 import io.fabric8.kubernetes.client.KubernetesClientException;
 import io.fabric8.kubernetes.client.dsl.Resource;
@@ -12,6 +22,13 @@ import it.aboutbits.postgresql.core.BaseReconciler;
 import it.aboutbits.postgresql.core.CRPhase;
 import it.aboutbits.postgresql.core.PostgreSQLContextFactory;
 import it.aboutbits.postgresql.crd.clusterconnection.ClusterConnection;
+import java.time.Duration;
+import java.util.Objects;
+import java.util.Optional;
+import java.util.concurrent.TimeUnit;
+import java.util.function.Consumer;
+import java.util.function.Function;
+import java.util.logging.Level;
 import lombok.RequiredArgsConstructor;
 import org.jooq.DSLContext;
 import org.jspecify.annotations.NullMarked;
@@ -21,24 +38,6 @@ import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Nested;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
-
-import java.time.Duration;
-import java.util.Objects;
-import java.util.Optional;
-import java.util.concurrent.TimeUnit;
-import java.util.function.Consumer;
-import java.util.function.Function;
-import java.util.logging.Level;
-
-import static it.aboutbits.postgresql._support.LogCapture.mentions;
-import static it.aboutbits.postgresql._support.testdata.base.TestUtil.dropDatabase;
-import static it.aboutbits.postgresql.core.ReclaimPolicy.DELETE;
-import static it.aboutbits.postgresql.core.ReclaimPolicy.RETAIN;
-import static org.assertj.core.api.Assertions.assertThat;
-import static org.assertj.core.api.Assertions.assertThatExceptionOfType;
-import static org.awaitility.Awaitility.await;
-import static org.jooq.impl.DSL.query;
-import static org.jooq.impl.DSL.quotedName;
 
 @QuarkusTest
 @RequiredArgsConstructor
@@ -63,65 +62,61 @@ class ExtensionReconcilerTest {
             @ParameterizedTest
             @BlankSource
             @DisplayName("Should fail when the database is a blank or empty String (CEL rule)")
-            void failWhenDatabaseIsBlankOrEmptyString(
-                    String blankOrEmptyString
-            ) {
+            void failWhenDatabaseIsBlankOrEmptyString(String blankOrEmptyString) {
                 // then
-                assertThatExceptionOfType(KubernetesClientException.class).isThrownBy(() ->
-                        // given / when
-                        given.one()
-                                .extension()
-                                .withDatabase(blankOrEmptyString)
-                                .apply()
-                ).withMessageContaining("The Extension database must not be empty.");
+                assertThatExceptionOfType(KubernetesClientException.class)
+                        .isThrownBy(() ->
+                                // given / when
+                                given.one()
+                                        .extension()
+                                        .withDatabase(blankOrEmptyString)
+                                        .apply())
+                        .withMessageContaining("The Extension database must not be empty.");
             }
 
             @ParameterizedTest
             @BlankSource
             @DisplayName("Should fail when the name is a blank or empty String (CEL rule)")
-            void failWhenNameIsBlankOrEmptyString(
-                    String blankOrEmptyString
-            ) {
+            void failWhenNameIsBlankOrEmptyString(String blankOrEmptyString) {
                 // then
-                assertThatExceptionOfType(KubernetesClientException.class).isThrownBy(() ->
-                        // given / when
-                        given.one()
-                                .extension()
-                                .withName(blankOrEmptyString)
-                                .apply()
-                ).withMessageContaining("The Extension name must not be empty.");
+                assertThatExceptionOfType(KubernetesClientException.class)
+                        .isThrownBy(() ->
+                                // given / when
+                                given.one()
+                                        .extension()
+                                        .withName(blankOrEmptyString)
+                                        .apply())
+                        .withMessageContaining("The Extension name must not be empty.");
             }
 
             @ParameterizedTest
             @BlankSource
             @DisplayName("Should fail when the schema is a blank or empty String (CEL rule)")
-            void failWhenSchemaIsBlankOrEmptyString(
-                    String blankOrEmptyString
-            ) {
+            void failWhenSchemaIsBlankOrEmptyString(String blankOrEmptyString) {
                 // then
-                assertThatExceptionOfType(KubernetesClientException.class).isThrownBy(() ->
-                        // given / when
-                        given.one()
-                                .extension()
-                                .withSchema(blankOrEmptyString)
-                                .apply()
-                ).withMessageContaining("The Extension schema must not be empty.");
+                assertThatExceptionOfType(KubernetesClientException.class)
+                        .isThrownBy(() ->
+                                // given / when
+                                given.one()
+                                        .extension()
+                                        .withSchema(blankOrEmptyString)
+                                        .apply())
+                        .withMessageContaining("The Extension schema must not be empty.");
             }
 
             @ParameterizedTest
             @BlankSource
             @DisplayName("Should fail when the version is a blank or empty String (CEL rule)")
-            void failWhenVersionIsBlankOrEmptyString(
-                    String blankOrEmptyString
-            ) {
+            void failWhenVersionIsBlankOrEmptyString(String blankOrEmptyString) {
                 // then
-                assertThatExceptionOfType(KubernetesClientException.class).isThrownBy(() ->
-                        // given / when
-                        given.one()
-                                .extension()
-                                .withVersion(blankOrEmptyString)
-                                .apply()
-                ).withMessageContaining("The Extension version must not be empty.");
+                assertThatExceptionOfType(KubernetesClientException.class)
+                        .isThrownBy(() ->
+                                // given / when
+                                given.one()
+                                        .extension()
+                                        .withVersion(blankOrEmptyString)
+                                        .apply())
+                        .withMessageContaining("The Extension version must not be empty.");
             }
         }
 
@@ -131,40 +126,42 @@ class ExtensionReconcilerTest {
             @DisplayName("Should fail when the database changes (CEL rule)")
             void failWhenDatabaseChanges() {
                 // given
-                var item = given.one()
-                        .extension()
-                        .returnFirst();
+                var item = given.one().extension().returnFirst();
 
                 // then
-                assertThatExceptionOfType(KubernetesClientException.class).isThrownBy(() -> {
-                    // when
-                    item.getSpec().setDatabase("new-database");
+                assertThatExceptionOfType(KubernetesClientException.class)
+                        .isThrownBy(() -> {
+                            // when
+                            item.getSpec().setDatabase("new-database");
 
-                    kubernetesClient.resources(Extension.class)
-                            .inNamespace(item.getMetadata().getNamespace())
-                            .withName(item.getMetadata().getName())
-                            .patch(item);
-                }).withMessageContaining("The Extension database is immutable.");
+                            kubernetesClient
+                                    .resources(Extension.class)
+                                    .inNamespace(item.getMetadata().getNamespace())
+                                    .withName(item.getMetadata().getName())
+                                    .patch(item);
+                        })
+                        .withMessageContaining("The Extension database is immutable.");
             }
 
             @Test
             @DisplayName("Should fail when the name changes (CEL rule)")
             void failWhenNameChanges() {
                 // given
-                var item = given.one()
-                        .extension()
-                        .returnFirst();
+                var item = given.one().extension().returnFirst();
 
                 // then
-                assertThatExceptionOfType(KubernetesClientException.class).isThrownBy(() -> {
-                    // when
-                    item.getSpec().setName("pgcrypto");
+                assertThatExceptionOfType(KubernetesClientException.class)
+                        .isThrownBy(() -> {
+                            // when
+                            item.getSpec().setName("pgcrypto");
 
-                    kubernetesClient.resources(Extension.class)
-                            .inNamespace(item.getMetadata().getNamespace())
-                            .withName(item.getMetadata().getName())
-                            .patch(item);
-                }).withMessageContaining("The Extension name is immutable.");
+                            kubernetesClient
+                                    .resources(Extension.class)
+                                    .inNamespace(item.getMetadata().getNamespace())
+                                    .withName(item.getMetadata().getName())
+                                    .patch(item);
+                        })
+                        .withMessageContaining("The Extension name is immutable.");
             }
         }
     }
@@ -172,7 +169,8 @@ class ExtensionReconcilerTest {
     @Nested
     class Create {
         @Test
-        @DisplayName("When an Extension without version and schema is created, it should be created in the default version and be READY")
+        @DisplayName(
+                "When an Extension without version and schema is created, it should be created in the default version and be READY")
         void createExtension_withDefaults_setsReady() {
             // given
             var testDatabase = givenTestDatabase();
@@ -200,7 +198,8 @@ class ExtensionReconcilerTest {
         }
 
         @Test
-        @DisplayName("When an Extension requires a missing extension without createCascade, it should be in ERROR and name both fixes")
+        @DisplayName(
+                "When an Extension requires a missing extension without createCascade, it should be in ERROR and name both fixes")
         void createExtension_withMissingRequiredExtension_setsError() {
             // given
             var testDatabase = givenTestDatabase();
@@ -267,7 +266,8 @@ class ExtensionReconcilerTest {
         }
 
         @Test
-        @DisplayName("When the version is not available on the server, the Extension should be in ERROR and list the available versions")
+        @DisplayName(
+                "When the version is not available on the server, the Extension should be in ERROR and list the available versions")
         void createExtension_versionNotAvailable_setsError() {
             // given
             var testDatabase = givenTestDatabase();
@@ -283,13 +283,15 @@ class ExtensionReconcilerTest {
             // then
             assertThat(extension.getStatus().getPhase()).isEqualTo(CRPhase.ERROR);
             assertThat(extension.getStatus().getMessage())
-                    .startsWith("The version is not available on the server [extension=hstore, version=9.9, availableVersions=1.4, 1.5, 1.6, 1.7, 1.8, ");
+                    .startsWith(
+                            "The version is not available on the server [extension=hstore, version=9.9, availableVersions=1.4, 1.5, 1.6, 1.7, 1.8, ");
 
             assertThat(fetchInstalledExtension(testDatabase, "hstore")).isEmpty();
         }
 
         @Test
-        @DisplayName("When the schema does not exist, the Extension should be in ERROR, and be READY after the schema is created")
+        @DisplayName(
+                "When the schema does not exist, the Extension should be in ERROR, and be READY after the schema is created")
         void createExtension_missingSchema_setsErrorThenReady() {
             // given
             var testDatabase = givenTestDatabase();
@@ -304,7 +306,10 @@ class ExtensionReconcilerTest {
             assertThat(extension.getStatus().getPhase()).isEqualTo(CRPhase.ERROR);
             assertThat(extension.getStatus().getMessage())
                     .contains("schema \"extensions\" does not exist")
-                    .endsWith("[resource=%s/%s]".formatted(extension.getMetadata().getNamespace(), extension.getMetadata().getName()));
+                    .endsWith("[resource=%s/%s]"
+                            .formatted(
+                                    extension.getMetadata().getNamespace(),
+                                    extension.getMetadata().getName()));
 
             // when
             executeInDatabase(testDatabase, dsl -> dsl.execute("create schema extensions"));
@@ -317,12 +322,11 @@ class ExtensionReconcilerTest {
         }
 
         @Test
-        @DisplayName("When the database does not exist, the Extension should be in ERROR, and be READY after the database is created")
+        @DisplayName(
+                "When the database does not exist, the Extension should be in ERROR, and be READY after the database is created")
         void createExtension_missingDatabase_setsErrorThenReady() {
             // given
-            var clusterConnection = given.one()
-                    .clusterConnection()
-                    .returnFirst();
+            var clusterConnection = given.one().clusterConnection().returnFirst();
 
             var databaseName = "test-extension-missing-database";
 
@@ -372,11 +376,13 @@ class ExtensionReconcilerTest {
             assertThat(status.getInstalledVersion()).isEqualTo("1.4");
             assertThat(status.getDefaultVersion()).isEqualTo("1.8");
             assertThat(status.getMessage())
-                    .startsWith("The default version differs from the installed version. Set spec.version, or update the extension by hand if it needs a new session for the update [defaultVersion=1.8, installedVersion=1.4, ");
+                    .startsWith(
+                            "The default version differs from the installed version. Set spec.version, or update the extension by hand if it needs a new session for the update [defaultVersion=1.8, installedVersion=1.4, ");
         }
 
         @Test
-        @DisplayName("When the ClusterConnection is missing, the Extension should be PENDING, and READY when it is back")
+        @DisplayName(
+                "When the ClusterConnection is missing, the Extension should be PENDING, and READY when it is back")
         void createExtension_missingClusterConnection_setsPendingThenReady() {
             // given
             var testDatabase = givenTestDatabase();
@@ -407,7 +413,8 @@ class ExtensionReconcilerTest {
         }
 
         @Test
-        @DisplayName("When no schema of the search path exists, the Extension should be in ERROR with the PostgreSQL message")
+        @DisplayName(
+                "When no schema of the search path exists, the Extension should be in ERROR with the PostgreSQL message")
         void createExtension_noSchemaToCreateIn_setsError() {
             // given: a database without the schema public
             var testDatabase = givenTestDatabase();
@@ -425,16 +432,18 @@ class ExtensionReconcilerTest {
             assertThat(extension.getStatus().getPhase()).isEqualTo(CRPhase.ERROR);
             assertThat(extension.getStatus().getMessage())
                     .contains("no schema has been selected to create in")
-                    .endsWith("[resource=%s/%s]".formatted(extension.getMetadata().getNamespace(), extension.getMetadata().getName()));
+                    .endsWith("[resource=%s/%s]"
+                            .formatted(
+                                    extension.getMetadata().getNamespace(),
+                                    extension.getMetadata().getName()));
         }
 
         @Test
-        @DisplayName("When the database of a READY Extension is dropped, the status should not show the extension that is gone")
+        @DisplayName(
+                "When the database of a READY Extension is dropped, the status should not show the extension that is gone")
         void databaseDropped_clearsInstalledState() {
             // given
-            var clusterConnection = given.one()
-                    .clusterConnection()
-                    .returnFirst();
+            var clusterConnection = given.one().clusterConnection().returnFirst();
 
             var database = given.one()
                     .database()
@@ -457,14 +466,17 @@ class ExtensionReconcilerTest {
 
             // then
             assertThat(updatedExtension.getStatus().getPhase()).isEqualTo(CRPhase.ERROR);
-            assertThat(updatedExtension.getStatus().getMessage()).startsWith("The database does not exist [database=%s, ".formatted(database.getSpec().getName()));
+            assertThat(updatedExtension.getStatus().getMessage())
+                    .startsWith("The database does not exist [database=%s, "
+                            .formatted(database.getSpec().getName()));
             assertThat(updatedExtension.getStatus().getSchema()).isNull();
             assertThat(updatedExtension.getStatus().getInstalledVersion()).isNull();
             assertThat(updatedExtension.getStatus().getDefaultVersion()).isNull();
         }
 
         @Test
-        @DisplayName("When all required extensions are installed, the Extension should be created without createCascade")
+        @DisplayName(
+                "When all required extensions are installed, the Extension should be created without createCascade")
         void createExtension_requiredExtensionsInstalled_setsReady() {
             // given
             var testDatabase = givenTestDatabase();
@@ -521,7 +533,8 @@ class ExtensionReconcilerTest {
         }
 
         @Test
-        @DisplayName("When createCascade is set and the control file fixes the schema, the Extension should be in ERROR and not install it")
+        @DisplayName(
+                "When createCascade is set and the control file fixes the schema, the Extension should be in ERROR and not install it")
         void createExtension_cascadeWithFixedSchema_setsError() {
             // given: plpgsql, whose control file fixes the schema pg_catalog, is not installed
             var testDatabase = givenTestDatabase();
@@ -547,7 +560,8 @@ class ExtensionReconcilerTest {
         }
 
         @Test
-        @DisplayName("When the schema differs from the schema that the control file fixes, the Extension should be in ERROR with the PostgreSQL message")
+        @DisplayName(
+                "When the schema differs from the schema that the control file fixes, the Extension should be in ERROR with the PostgreSQL message")
         void createExtension_fixedSchemaWithoutCascade_setsError() {
             // given: plpgsql, whose control file fixes the schema pg_catalog, is not installed
             var testDatabase = givenTestDatabase();
@@ -567,17 +581,24 @@ class ExtensionReconcilerTest {
             assertThat(extension.getStatus().getPhase()).isEqualTo(CRPhase.ERROR);
             assertThat(extension.getStatus().getMessage())
                     .contains("extension \"plpgsql\" must be installed in schema \"pg_catalog\"")
-                    .endsWith("[resource=%s/%s]".formatted(extension.getMetadata().getNamespace(), extension.getMetadata().getName()));
+                    .endsWith("[resource=%s/%s]"
+                            .formatted(
+                                    extension.getMetadata().getNamespace(),
+                                    extension.getMetadata().getName()));
             assertThat(fetchInstalledExtension(testDatabase, "plpgsql")).isEmpty();
         }
 
         @Test
-        @DisplayName("When the schema has a function with the same name and argument types, the Extension should be in ERROR")
+        @DisplayName(
+                "When the schema has a function with the same name and argument types, the Extension should be in ERROR")
         void createExtension_functionClash_setsError() {
             // given
             var testDatabase = givenTestDatabase();
 
-            executeInDatabase(testDatabase, dsl -> dsl.execute("create function public.digest(text, text) returns bytea language sql as 'select null::bytea'"));
+            executeInDatabase(
+                    testDatabase,
+                    dsl -> dsl.execute(
+                            "create function public.digest(text, text) returns bytea language sql as 'select null::bytea'"));
 
             // when
             var extension = given.one()
@@ -591,7 +612,10 @@ class ExtensionReconcilerTest {
             assertThat(extension.getStatus().getPhase()).isEqualTo(CRPhase.ERROR);
             assertThat(extension.getStatus().getMessage())
                     .contains("already exists with same argument types")
-                    .endsWith("[resource=%s/%s]".formatted(extension.getMetadata().getNamespace(), extension.getMetadata().getName()));
+                    .endsWith("[resource=%s/%s]"
+                            .formatted(
+                                    extension.getMetadata().getNamespace(),
+                                    extension.getMetadata().getName()));
             assertThat(fetchInstalledExtension(testDatabase, "pgcrypto")).isEmpty();
         }
     }
@@ -628,7 +652,8 @@ class ExtensionReconcilerTest {
         }
 
         @Test
-        @DisplayName("When the version is changed outside the Operator, the Extension should update it back to the spec version")
+        @DisplayName(
+                "When the version is changed outside the Operator, the Extension should update it back to the spec version")
         void versionChangedOutsideOperator_updatesBack() {
             // given
             var testDatabase = givenTestDatabase();
@@ -658,7 +683,8 @@ class ExtensionReconcilerTest {
         }
 
         @Test
-        @DisplayName("When the version is removed from the spec, the Extension should keep the installed version and show the default version")
+        @DisplayName(
+                "When the version is removed from the spec, the Extension should keep the installed version and show the default version")
         void removeVersion_keepsInstalledVersion() {
             // given
             var testDatabase = givenTestDatabase();
@@ -682,11 +708,13 @@ class ExtensionReconcilerTest {
             assertThat(status.getInstalledVersion()).isEqualTo("1.4");
             assertThat(status.getDefaultVersion()).isEqualTo("1.8");
             assertThat(status.getMessage())
-                    .startsWith("The default version differs from the installed version. Set spec.version, or update the extension by hand if it needs a new session for the update [defaultVersion=1.8, installedVersion=1.4, ");
+                    .startsWith(
+                            "The default version differs from the installed version. Set spec.version, or update the extension by hand if it needs a new session for the update [defaultVersion=1.8, installedVersion=1.4, ");
         }
 
         @Test
-        @DisplayName("When no update path to the spec version exists, the Extension should be in ERROR with a message that names both versions")
+        @DisplayName(
+                "When no update path to the spec version exists, the Extension should be in ERROR with a message that names both versions")
         void downgradeWithoutPath_setsError() {
             // given
             var testDatabase = givenTestDatabase();
@@ -714,7 +742,8 @@ class ExtensionReconcilerTest {
         }
 
         @Test
-        @DisplayName("When the spec version equals the installed version, the Extension should stay READY on the next reconcile")
+        @DisplayName(
+                "When the spec version equals the installed version, the Extension should stay READY on the next reconcile")
         void sameVersion_reconciledAgain_staysReady() {
             // given
             var testDatabase = givenTestDatabase();
@@ -735,7 +764,8 @@ class ExtensionReconcilerTest {
         }
 
         @Test
-        @DisplayName("When the version changes to one the server does not have, the Extension should be in ERROR and keep its version")
+        @DisplayName(
+                "When the version changes to one the server does not have, the Extension should be in ERROR and keep its version")
         void changeVersion_notAvailable_setsError() {
             // given
             var testDatabase = givenTestDatabase();
@@ -791,7 +821,8 @@ class ExtensionReconcilerTest {
         }
 
         @Test
-        @DisplayName("When the schema of an extension that is relocatable only at create changes, the Extension should be in ERROR")
+        @DisplayName(
+                "When the schema of an extension that is relocatable only at create changes, the Extension should be in ERROR")
         void changeSchema_relocatableOnlyAtCreate_setsError() {
             // given
             var testDatabase = givenTestDatabase();
@@ -815,7 +846,8 @@ class ExtensionReconcilerTest {
             // then
             assertThat(updatedExtension.getStatus().getPhase()).isEqualTo(CRPhase.ERROR);
             assertThat(updatedExtension.getStatus().getMessage())
-                    .startsWith("The extension cannot move to the new schema, as its control file does not allow a move.")
+                    .startsWith(
+                            "The extension cannot move to the new schema, as its control file does not allow a move.")
                     .contains("[extension=xml2, schema=public, newSchema=extensions, ");
             assertThat(fetchInstalledExtension(testDatabase, "xml2"))
                     .map(ExtensionService.InstalledExtension::schema)
@@ -823,7 +855,8 @@ class ExtensionReconcilerTest {
         }
 
         @Test
-        @DisplayName("When the schema differs from the fixed schema of an adopted extension, the Extension should be in ERROR")
+        @DisplayName(
+                "When the schema differs from the fixed schema of an adopted extension, the Extension should be in ERROR")
         void schemaConflictsWithFixedSchema_setsError() {
             // given
             var testDatabase = givenTestDatabase();
@@ -840,12 +873,14 @@ class ExtensionReconcilerTest {
             // then
             assertThat(extension.getStatus().getPhase()).isEqualTo(CRPhase.ERROR);
             assertThat(extension.getStatus().getMessage())
-                    .startsWith("The extension cannot move to the new schema, as its control file does not allow a move.")
+                    .startsWith(
+                            "The extension cannot move to the new schema, as its control file does not allow a move.")
                     .contains("[extension=plpgsql, schema=pg_catalog, newSchema=public, ");
         }
 
         @Test
-        @DisplayName("When the new schema does not exist, the Extension should be in ERROR and keep the extension in its schema")
+        @DisplayName(
+                "When the new schema does not exist, the Extension should be in ERROR and keep the extension in its schema")
         void changeSchema_missingSchema_setsError() {
             // given
             var testDatabase = givenTestDatabase();
@@ -865,14 +900,18 @@ class ExtensionReconcilerTest {
             assertThat(updatedExtension.getStatus().getPhase()).isEqualTo(CRPhase.ERROR);
             assertThat(updatedExtension.getStatus().getMessage())
                     .contains("schema \"does_not_exist\" does not exist")
-                    .endsWith("[resource=%s/%s]".formatted(extension.getMetadata().getNamespace(), extension.getMetadata().getName()));
+                    .endsWith("[resource=%s/%s]"
+                            .formatted(
+                                    extension.getMetadata().getNamespace(),
+                                    extension.getMetadata().getName()));
             assertThat(fetchInstalledExtension(testDatabase, "hstore"))
                     .map(ExtensionService.InstalledExtension::schema)
                     .contains("public");
         }
 
         @Test
-        @DisplayName("When the new schema has an object of the same name, the Extension should be in ERROR and keep its schema")
+        @DisplayName(
+                "When the new schema has an object of the same name, the Extension should be in ERROR and keep its schema")
         void changeSchema_nameClash_setsError() {
             // given
             var testDatabase = givenTestDatabase();
@@ -897,14 +936,18 @@ class ExtensionReconcilerTest {
             assertThat(updatedExtension.getStatus().getPhase()).isEqualTo(CRPhase.ERROR);
             assertThat(updatedExtension.getStatus().getMessage())
                     .contains("type \"hstore\" already exists in schema \"extensions\"")
-                    .endsWith("[resource=%s/%s]".formatted(extension.getMetadata().getNamespace(), extension.getMetadata().getName()));
+                    .endsWith("[resource=%s/%s]"
+                            .formatted(
+                                    extension.getMetadata().getNamespace(),
+                                    extension.getMetadata().getName()));
             assertThat(fetchInstalledExtension(testDatabase, "hstore"))
                     .map(ExtensionService.InstalledExtension::schema)
                     .contains("public");
         }
 
         @Test
-        @DisplayName("When the spec schema equals the schema of an extension that cannot move, the Extension should stay READY")
+        @DisplayName(
+                "When the spec schema equals the schema of an extension that cannot move, the Extension should stay READY")
         void sameSchema_notRelocatable_staysReady() {
             // given
             var testDatabase = givenTestDatabase();
@@ -930,7 +973,8 @@ class ExtensionReconcilerTest {
         }
 
         @Test
-        @DisplayName("When the schema is dropped outside the Operator, the status should not show the extension that is gone")
+        @DisplayName(
+                "When the schema is dropped outside the Operator, the status should not show the extension that is gone")
         void schemaDroppedOutsideOperator_clearsInstalledState() {
             // given
             var testDatabase = givenTestDatabase();
@@ -960,7 +1004,8 @@ class ExtensionReconcilerTest {
         }
 
         @Test
-        @DisplayName("When the schema and the version change together, the Extension should move the extension and update it")
+        @DisplayName(
+                "When the schema and the version change together, the Extension should move the extension and update it")
         void changeSchemaAndVersion_movesAndUpdatesExtension() {
             // given
             var testDatabase = givenTestDatabase();
@@ -989,14 +1034,14 @@ class ExtensionReconcilerTest {
                         .contains(new ExtensionService.InstalledExtension("extensions", "1.8", true));
 
                 // and: the move runs before the update, as a new version can make the extension not relocatable
-                var messages = logCapture.records()
-                        .stream()
+                var messages = logCapture.records().stream()
                         .filter(r -> mentions(r, extension.getMetadata().getName()))
                         .map(r -> Objects.requireNonNullElse(r.getMessage(), ""))
                         .toList();
 
                 assertThat(messages)
-                        .filteredOn(m -> m.startsWith("Changing Extension schema") || m.startsWith("Updating Extension version"))
+                        .filteredOn(m ->
+                                m.startsWith("Changing Extension schema") || m.startsWith("Updating Extension version"))
                         .extracting(m -> m.startsWith("Changing Extension schema") ? "move" : "update")
                         .containsExactly("move", "update");
             }
@@ -1036,7 +1081,8 @@ class ExtensionReconcilerTest {
         private static final String ADMIN_PASSWORD = "test-extension-non-superuser-password";
 
         @Test
-        @DisplayName("When the user may not create an untrusted extension, the Extension should be in ERROR with the PostgreSQL message")
+        @DisplayName(
+                "When the user may not create an untrusted extension, the Extension should be in ERROR with the PostgreSQL message")
         void createUntrustedExtension_withoutSuperuser_setsError() {
             // given
             var testDatabase = givenTestDatabase();
@@ -1055,12 +1101,16 @@ class ExtensionReconcilerTest {
             assertThat(extension.getStatus().getMessage())
                     .contains("permission denied to create extension \"xml2\"")
                     // The resource suffix shows that the privilege error is handled as an error that the user must fix
-                    .endsWith("[resource=%s/%s]".formatted(extension.getMetadata().getNamespace(), extension.getMetadata().getName()));
+                    .endsWith("[resource=%s/%s]"
+                            .formatted(
+                                    extension.getMetadata().getNamespace(),
+                                    extension.getMetadata().getName()));
             assertThat(fetchInstalledExtension(testDatabase, "xml2")).isEmpty();
         }
 
         @Test
-        @DisplayName("When the user does not own the extension, the delete should wait with both fixes, and Retain should finish it")
+        @DisplayName(
+                "When the user does not own the extension, the delete should wait with both fixes, and Retain should finish it")
         void deleteExtension_notOwner_waitsUntilRetain() {
             // given: an extension that a superuser created, adopted through a non-superuser connection
             var testDatabase = givenTestDatabase();
@@ -1087,7 +1137,8 @@ class ExtensionReconcilerTest {
             assertThat(deletingExtension.getStatus().getPhase()).isEqualTo(CRPhase.DELETING);
             assertThat(deletingExtension.getStatus().getMessage())
                     .contains("must be owner of extension cube")
-                    .contains("Give the ClusterConnection user the privilege, for example the ownership of the extension, or set spec.reclaimPolicy to Retain");
+                    .contains(
+                            "Give the ClusterConnection user the privilege, for example the ownership of the extension, or set spec.reclaimPolicy to Retain");
 
             // when: the reclaimPolicy is set to Retain
             editSpec(extension, spec -> spec.setReclaimPolicy(RETAIN));
@@ -1102,8 +1153,7 @@ class ExtensionReconcilerTest {
         /// returns a ready ClusterConnection that uses it.
         private ClusterConnection givenNonSuperuserClusterConnection(TestDatabase testDatabase) {
             executeInDatabase(testDatabase, dsl -> {
-                dsl.execute(
-                        """
+                dsl.execute("""
                         do $$
                         begin
                             if not exists (select from pg_catalog.pg_roles where rolname = '%s') then
@@ -1111,13 +1161,10 @@ class ExtensionReconcilerTest {
                             end if;
                         end
                         $$
-                        """.formatted(ADMIN_ROLE, ADMIN_ROLE, ADMIN_PASSWORD)
-                );
+                        """.formatted(ADMIN_ROLE, ADMIN_ROLE, ADMIN_PASSWORD));
                 dsl.execute(query(
                         "grant create on database {0} to {1}",
-                        quotedName(testDatabase.database()),
-                        quotedName(ADMIN_ROLE)
-                ));
+                        quotedName(testDatabase.database()), quotedName(ADMIN_ROLE)));
             });
 
             var adminSecretRef = given.one()
@@ -1131,14 +1178,14 @@ class ExtensionReconcilerTest {
                     .withAdminSecretRef(adminSecretRef)
                     .returnFirst();
 
-            return kubernetesClient.resources(ClusterConnection.class)
+            return kubernetesClient
+                    .resources(ClusterConnection.class)
                     .inNamespace(clusterConnection.getMetadata().getNamespace())
                     .withName(clusterConnection.getMetadata().getName())
                     .waitUntilCondition(
                             c -> c.getStatus() != null && c.getStatus().getPhase() == CRPhase.READY,
                             5,
-                            TimeUnit.SECONDS
-                    );
+                            TimeUnit.SECONDS);
         }
     }
 
@@ -1184,7 +1231,8 @@ class ExtensionReconcilerTest {
         }
 
         @Test
-        @DisplayName("When the ClusterConnection is missing at delete, the delete should wait, and finish when it is back")
+        @DisplayName(
+                "When the ClusterConnection is missing at delete, the delete should wait, and finish when it is back")
         void deleteExtension_missingClusterConnection_waitsUntilBack() {
             // given
             var testDatabase = givenTestDatabase();
@@ -1238,7 +1286,8 @@ class ExtensionReconcilerTest {
         }
 
         @Test
-        @DisplayName("When objects depend on the extension, the delete should wait with both fixes in the message, and dropCascade should finish it")
+        @DisplayName(
+                "When objects depend on the extension, the delete should wait with both fixes in the message, and dropCascade should finish it")
         void deleteExtension_dependentObjects_waitsUntilDropCascade() {
             // given
             var testDatabase = givenTestDatabase();
@@ -1261,7 +1310,8 @@ class ExtensionReconcilerTest {
             assertThat(deletingExtension.getStatus().getPhase()).isEqualTo(CRPhase.DELETING);
             assertThat(deletingExtension.getStatus().getMessage())
                     .contains("column attributes of table uses_hstore depends on type hstore")
-                    .contains("Set spec.dropCascade to true to also drop the dependent objects, or set spec.reclaimPolicy to Retain");
+                    .contains(
+                            "Set spec.dropCascade to true to also drop the dependent objects, or set spec.reclaimPolicy to Retain");
             assertThat(fetchInstalledExtension(testDatabase, "hstore")).isPresent();
 
             // when: dropCascade is set
@@ -1271,21 +1321,21 @@ class ExtensionReconcilerTest {
             waitUntilGone(extension);
 
             assertThat(fetchInstalledExtension(testDatabase, "hstore")).isEmpty();
-            var columnExists = inDatabase(testDatabase, dsl -> dsl.fetchExists(dsl.selectOne()
-                    .from("information_schema.columns")
-                    .where("table_name = 'uses_hstore' and column_name = 'attributes'")
-            ));
+            var columnExists = inDatabase(
+                    testDatabase,
+                    dsl -> dsl.fetchExists(dsl.selectOne()
+                            .from("information_schema.columns")
+                            .where("table_name = 'uses_hstore' and column_name = 'attributes'")));
 
             assertThat(columnExists).isFalse();
         }
 
         @Test
-        @DisplayName("When the database of an Extension with reclaimPolicy Delete no longer exists, the delete should finish")
+        @DisplayName(
+                "When the database of an Extension with reclaimPolicy Delete no longer exists, the delete should finish")
         void deleteExtension_databaseGone_finishes() {
             // given
-            var clusterConnection = given.one()
-                    .clusterConnection()
-                    .returnFirst();
+            var clusterConnection = given.one().clusterConnection().returnFirst();
 
             var database = given.one()
                     .database()
@@ -1311,9 +1361,7 @@ class ExtensionReconcilerTest {
 
     /// A database that a Database resource created, and a ClusterConnection to the server.
     private TestDatabase givenTestDatabase() {
-        var clusterConnection = given.one()
-                .clusterConnection()
-                .returnFirst();
+        var clusterConnection = given.one().clusterConnection().returnFirst();
 
         var database = given.one()
                 .database()
@@ -1321,38 +1369,30 @@ class ExtensionReconcilerTest {
                 .withReclaimPolicy(DELETE)
                 .returnFirst();
 
-        return new TestDatabase(
-                clusterConnection,
-                database.getSpec().getName()
-        );
+        return new TestDatabase(clusterConnection, database.getSpec().getName());
     }
 
-    private <T> T inDatabase(
-            TestDatabase testDatabase,
-            Function<DSLContext, T> function
-    ) {
-        try (var dsl = postgreSQLContextFactory.getDSLContext(testDatabase.clusterConnection(), testDatabase.database())) {
+    private <T> T inDatabase(TestDatabase testDatabase, Function<DSLContext, T> function) {
+        try (var dsl =
+                postgreSQLContextFactory.getDSLContext(testDatabase.clusterConnection(), testDatabase.database())) {
             return function.apply(dsl);
         }
     }
 
-    private void executeInDatabase(
-            TestDatabase testDatabase,
-            Consumer<DSLContext> consumer
-    ) {
-        try (var dsl = postgreSQLContextFactory.getDSLContext(testDatabase.clusterConnection(), testDatabase.database())) {
+    private void executeInDatabase(TestDatabase testDatabase, Consumer<DSLContext> consumer) {
+        try (var dsl =
+                postgreSQLContextFactory.getDSLContext(testDatabase.clusterConnection(), testDatabase.database())) {
             consumer.accept(dsl);
         }
     }
 
     private Optional<ExtensionService.InstalledExtension> fetchInstalledExtension(
-            TestDatabase testDatabase,
-            String name
-    ) {
+            TestDatabase testDatabase, String name) {
         return inDatabase(testDatabase, dsl -> extensionService.fetchInstalledExtension(dsl, name));
     }
 
-    /// Changes `dropCascade`, which needs no SQL statement while the Extension exists, to trigger the next reconcile at once.
+    /// Changes `dropCascade`, which needs no SQL statement while the Extension exists, to trigger the next reconcile at
+    /// once.
     private Extension touchAndApply(Extension extension) {
         extension.getSpec().setDropCascade(!extension.getSpec().isDropCascade());
 
@@ -1365,7 +1405,8 @@ class ExtensionReconcilerTest {
         extension.getMetadata().setManagedFields(null);
         extension.getMetadata().setResourceVersion(null);
 
-        var applied = kubernetesClient.resources(Extension.class)
+        var applied = kubernetesClient
+                .resources(Extension.class)
                 .inNamespace(namespace)
                 .resource(extension)
                 .serverSideApply();
@@ -1373,14 +1414,14 @@ class ExtensionReconcilerTest {
         var generation = applied.getMetadata().getGeneration();
 
         //noinspection ConstantConditions
-        return kubernetesClient.resources(Extension.class)
+        return kubernetesClient
+                .resources(Extension.class)
                 .inNamespace(namespace)
                 .withName(applied.getMetadata().getName())
                 .waitUntilCondition(
                         e -> e.getStatus() != null && e.getStatus().getObservedGeneration() >= generation,
                         5,
-                        TimeUnit.SECONDS
-                );
+                        TimeUnit.SECONDS);
     }
 
     private void deleteAndWaitUntilGone(Extension extension) {
@@ -1390,29 +1431,26 @@ class ExtensionReconcilerTest {
     }
 
     private Resource<Extension> extensionResource(Extension extension) {
-        return kubernetesClient.resources(Extension.class)
+        return kubernetesClient
+                .resources(Extension.class)
                 .inNamespace(extension.getMetadata().getNamespace())
                 .withName(extension.getMetadata().getName());
     }
 
     /// Waits until the status message of the Extension starts with the prefix, and returns the Extension.
-    private Extension awaitMessage(
-            Extension extension,
-            String prefix
-    ) {
-        return extensionResource(extension).waitUntilCondition(
-                e -> e != null && e.getStatus() != null && e.getStatus().getMessage() != null
-                        && e.getStatus().getMessage().startsWith(prefix),
-                5,
-                TimeUnit.SECONDS
-        );
+    private Extension awaitMessage(Extension extension, String prefix) {
+        return extensionResource(extension)
+                .waitUntilCondition(
+                        e -> e != null
+                                && e.getStatus() != null
+                                && e.getStatus().getMessage() != null
+                                && e.getStatus().getMessage().startsWith(prefix),
+                        5,
+                        TimeUnit.SECONDS);
     }
 
     /// Changes the spec in place, also while the Extension waits for its delete.
-    private void editSpec(
-            Extension extension,
-            Consumer<ExtensionSpec> change
-    ) {
+    private void editSpec(Extension extension, Consumer<ExtensionSpec> change) {
         extensionResource(extension).edit(e -> {
             change.accept(e.getSpec());
             return e;
@@ -1429,10 +1467,7 @@ class ExtensionReconcilerTest {
         return extensionResource(extension).get();
     }
 
-    private record TestDatabase(
-            ClusterConnection clusterConnection,
-            String database
-    ) {
+    private record TestDatabase(ClusterConnection clusterConnection, String database) {
         String clusterConnectionName() {
             return clusterConnection.getMetadata().getName();
         }

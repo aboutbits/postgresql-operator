@@ -1,16 +1,5 @@
 package it.aboutbits.postgresql.crd.grant;
 
-import com.fasterxml.jackson.annotation.JsonValue;
-import it.aboutbits.postgresql.core.Privilege;
-import lombok.Getter;
-import lombok.experimental.Accessors;
-import org.jooq.Keyword;
-import org.jspecify.annotations.NullMarked;
-
-import java.util.List;
-import java.util.Locale;
-import java.util.Set;
-
 import static it.aboutbits.postgresql.core.Privilege.CONNECT;
 import static it.aboutbits.postgresql.core.Privilege.CREATE;
 import static it.aboutbits.postgresql.core.Privilege.DELETE;
@@ -26,57 +15,31 @@ import static it.aboutbits.postgresql.core.Privilege.UPDATE;
 import static it.aboutbits.postgresql.core.Privilege.USAGE;
 import static org.jooq.impl.DSL.keyword;
 
+import com.fasterxml.jackson.annotation.JsonValue;
+import it.aboutbits.postgresql.core.Privilege;
+import java.util.List;
+import java.util.Locale;
+import java.util.Set;
+import lombok.Getter;
+import lombok.experimental.Accessors;
+import org.jooq.Keyword;
+import org.jspecify.annotations.NullMarked;
+
 /// [PostgreSQL: Documentation: GRANT](https://www.postgresql.org/docs/current/sql-grant.html)
 @Getter
 @Accessors(fluent = true)
 @NullMarked
 public enum GrantObjectType {
-    DATABASE(
-            List.of(
-                    CREATE,
-                    CONNECT,
-                    TEMPORARY
-            )
-    ),
-    SCHEMA(
-            List.of(
-                    USAGE,
-                    CREATE
-            )
-    ),
-    TABLE(
-            List.of(
-                    SELECT,
-                    INSERT,
-                    UPDATE,
-                    DELETE,
-                    TRUNCATE,
-                    REFERENCES,
-                    TRIGGER,
-                    MAINTAIN
-            )
-    ),
-    SEQUENCE(
-            List.of(
-                    USAGE,
-                    SELECT,
-                    UPDATE
-            )
-    ),
+    DATABASE(List.of(CREATE, CONNECT, TEMPORARY)),
+    SCHEMA(List.of(USAGE, CREATE)),
+    TABLE(List.of(SELECT, INSERT, UPDATE, DELETE, TRUNCATE, REFERENCES, TRIGGER, MAINTAIN)),
+    SEQUENCE(List.of(USAGE, SELECT, UPDATE)),
     /// Functions, procedures, aggregate functions and window functions.
-    ROUTINE(
-            List.of(
-                    EXECUTE
-            )
-    ),
+    ROUTINE(List.of(EXECUTE)),
     /// User-defined enum, domain, standalone composite, range and base types.
     /// PostgreSQL does not allow privileges on array and multirange types, and the operator does not manage the row
     /// types of tables, views and other relations.
-    TYPE(
-            List.of(
-                    USAGE
-            )
-    );
+    TYPE(List.of(USAGE));
 
     @SuppressWarnings("ImmutableEnumChecker")
     private final List<Privilege> privileges;
@@ -84,9 +47,7 @@ public enum GrantObjectType {
     @SuppressWarnings("ImmutableEnumChecker")
     private final Set<Privilege> privilegesSet;
 
-    GrantObjectType(
-            List<Privilege> privileges
-    ) {
+    GrantObjectType(List<Privilege> privileges) {
         this.privileges = privileges;
         this.privilegesSet = Set.copyOf(privileges);
     }
@@ -97,15 +58,14 @@ public enum GrantObjectType {
     }
 
     public Keyword objectType() {
-        return keyword(
-                name().toLowerCase(Locale.ROOT)
-        );
+        return keyword(name().toLowerCase(Locale.ROOT));
     }
 
     /// The privileges that PostgreSQL gives `PUBLIC` on an object of this objectType without an explicit ACL, as
     /// `acldefault` gives them.
     ///
-    /// [PostgreSQL: Documentation: Summary of Access Privileges](https://www.postgresql.org/docs/18/ddl-priv.html#PRIVILEGES-SUMMARY-TABLE)
+    /// [PostgreSQL: Documentation: Summary of Access
+    /// Privileges](https://www.postgresql.org/docs/18/ddl-priv.html#PRIVILEGES-SUMMARY-TABLE)
     public Set<Privilege> builtInPublicPrivileges() {
         return switch (this) {
             case DATABASE -> Set.of(CONNECT, TEMPORARY);

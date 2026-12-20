@@ -1,5 +1,13 @@
 package it.aboutbits.postgresql.core;
 
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.jooq.impl.DSL.field;
+import static org.jooq.impl.DSL.sql;
+import static org.jooq.impl.DSL.unquotedName;
+import static org.jooq.impl.DSL.using;
+
+import java.sql.SQLException;
+import java.util.List;
 import org.jooq.Field;
 import org.jooq.QueryPart;
 import org.jooq.SQLDialect;
@@ -8,15 +16,6 @@ import org.jspecify.annotations.NullMarked;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Nested;
 import org.junit.jupiter.api.Test;
-
-import java.sql.SQLException;
-import java.util.List;
-
-import static org.assertj.core.api.Assertions.assertThat;
-import static org.jooq.impl.DSL.field;
-import static org.jooq.impl.DSL.sql;
-import static org.jooq.impl.DSL.unquotedName;
-import static org.jooq.impl.DSL.using;
 
 @NullMarked
 class SQLUtilTest {

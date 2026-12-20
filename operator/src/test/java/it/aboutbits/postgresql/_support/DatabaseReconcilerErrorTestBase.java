@@ -1,5 +1,10 @@
 package it.aboutbits.postgresql._support;
 
+import static it.aboutbits.postgresql.core.SQLUtil.SQL_STATE_DATABASE_DOES_NOT_EXIST;
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.when;
+
 import io.fabric8.kubernetes.api.model.ObjectMetaBuilder;
 import io.fabric8.kubernetes.client.CustomResource;
 import io.fabric8.kubernetes.client.KubernetesClient;
@@ -16,6 +21,9 @@ import it.aboutbits.postgresql.core.PostgreSQLContextFactory;
 import it.aboutbits.postgresql.core.ResourceRef;
 import it.aboutbits.postgresql.crd.clusterconnection.ClusterConnection;
 import it.aboutbits.postgresql.crd.clusterconnection.ClusterConnectionSpec;
+import java.sql.SQLException;
+import java.time.Duration;
+import java.util.logging.Level;
 import org.jooq.CloseableDSLContext;
 import org.jooq.TransactionalCallable;
 import org.jooq.exception.DataAccessException;
@@ -25,22 +33,12 @@ import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentMatchers;
 
-import java.sql.SQLException;
-import java.time.Duration;
-import java.util.logging.Level;
-
-import static it.aboutbits.postgresql.core.SQLUtil.SQL_STATE_DATABASE_DOES_NOT_EXIST;
-import static org.assertj.core.api.Assertions.assertThat;
-import static org.mockito.Mockito.mock;
-import static org.mockito.Mockito.when;
-
 @EnableKubernetesMockClient(crud = true)
 @NullMarked
 public abstract class DatabaseReconcilerErrorTestBase<
         CR extends CustomResource<?, S> & Named,
         S extends CRStatus,
-        R extends BaseReconciler<CR, S> & Reconciler<CR> & Cleaner<CR>
-        > {
+        R extends BaseReconciler<CR, S> & Reconciler<CR> & Cleaner<CR>> {
     protected static final String NAMESPACE = "test-namespace";
     protected static final String CONNECTION_NAME = "test-connection";
     protected static final String HOST = "db.internal";
@@ -58,19 +56,13 @@ public abstract class DatabaseReconcilerErrorTestBase<
     protected PostgreSQLContextFactory contextFactory;
     protected R reconciler;
 
-    protected abstract R createReconciler(
-            KubernetesClient kubernetesClient,
-            PostgreSQLContextFactory contextFactory
-    );
+    protected abstract R createReconciler(KubernetesClient kubernetesClient, PostgreSQLContextFactory contextFactory);
 
     protected abstract CR newResource(CRPhase phase);
 
     protected abstract String resourceName();
 
-    protected abstract void stubCleanupStatementFailure(
-            CloseableDSLContext dsl,
-            DataAccessException exception
-    );
+    protected abstract void stubCleanupStatementFailure(CloseableDSLContext dsl, DataAccessException exception);
 
     @BeforeEach
     void setUpBase() {
@@ -83,7 +75,8 @@ public abstract class DatabaseReconcilerErrorTestBase<
     }
 
     @Test
-    @DisplayName("When the database does not exist on reconcile, it should set ERROR, log a warning without stack trace, and reschedule after 60 seconds")
+    @DisplayName(
+            "When the database does not exist on reconcile, it should set ERROR, log a warning without stack trace, and reschedule after 60 seconds")
     void reconcile_whenDatabaseDoesNotExist_setsErrorLogsWarningAndReschedulesAfter60Seconds() throws Exception {
         // given
         var resource = newResource(CRPhase.PENDING);
@@ -99,13 +92,9 @@ public abstract class DatabaseReconcilerErrorTestBase<
             assertThat(updateControl.isPatchStatus()).isTrue();
             assertThat(updateControl.getScheduleDelay()).contains(RETRY_DELAY.toMillis());
             assertThat(resource.getStatus().getPhase()).isEqualTo(CRPhase.ERROR);
-            assertThat(resource.getStatus().getMessage()).isEqualTo(
-                    "The database does not exist [database=%s, resource=%s/%s]".formatted(
-                            DATABASE,
-                            NAMESPACE,
-                            resourceName()
-                    )
-            );
+            assertThat(resource.getStatus().getMessage())
+                    .isEqualTo("The database does not exist [database=%s, resource=%s/%s]"
+                            .formatted(DATABASE, NAMESPACE, resourceName()));
             assertWarningLogged(logCapture);
         }
     }
@@ -236,22 +225,15 @@ public abstract class DatabaseReconcilerErrorTestBase<
 
     protected static DataAccessException authFailedException() {
         return new DataAccessException(
-                AUTH_FAILED_MESSAGE,
-                new SQLException(AUTH_FAILED_MESSAGE, SQL_STATE_INVALID_PASSWORD)
-        );
+                AUTH_FAILED_MESSAGE, new SQLException(AUTH_FAILED_MESSAGE, SQL_STATE_INVALID_PASSWORD));
     }
 
     protected static DataAccessException statement3D000Exception() {
         return new DataAccessException(
-                STATEMENT_3D000_MESSAGE,
-                new SQLException(STATEMENT_3D000_MESSAGE, SQL_STATE_DATABASE_DOES_NOT_EXIST)
-        );
+                STATEMENT_3D000_MESSAGE, new SQLException(STATEMENT_3D000_MESSAGE, SQL_STATE_DATABASE_DOES_NOT_EXIST));
     }
 
-    private void assertWarningLogged(
-            LogCapture logCapture,
-            String... extraMentions
-    ) {
+    private void assertWarningLogged(LogCapture logCapture, String... extraMentions) {
         assertThat(logCapture.records())
                 .filteredOn(logRecord -> LogCapture.mentions(logRecord, resourceName()))
                 .isNotEmpty()
@@ -286,14 +268,9 @@ public abstract class DatabaseReconcilerErrorTestBase<
         clusterConnection.setMetadata(new ObjectMetaBuilder()
                 .withName(CONNECTION_NAME)
                 .withNamespace(NAMESPACE)
-                .build()
-        );
+                .build());
         clusterConnection.setSpec(spec);
-        clusterConnection.setStatus(
-                new CRStatus()
-                        .updatePhase(CRPhase.READY)
-                        .setObservedGeneration(GENERATION)
-        );
+        clusterConnection.setStatus(new CRStatus().updatePhase(CRPhase.READY).setObservedGeneration(GENERATION));
 
         client.resource(clusterConnection).create();
     }

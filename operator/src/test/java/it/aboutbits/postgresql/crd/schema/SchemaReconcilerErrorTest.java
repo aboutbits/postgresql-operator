@@ -1,5 +1,8 @@
 package it.aboutbits.postgresql.crd.schema;
 
+import static org.mockito.Mockito.doThrow;
+import static org.mockito.Mockito.mock;
+
 import io.fabric8.kubernetes.api.model.ObjectMetaBuilder;
 import io.fabric8.kubernetes.client.KubernetesClient;
 import it.aboutbits.postgresql._support.DatabaseReconcilerErrorTestBase;
@@ -12,9 +15,6 @@ import org.jooq.exception.DataAccessException;
 import org.jspecify.annotations.NullMarked;
 import org.mockito.ArgumentMatchers;
 
-import static org.mockito.Mockito.doThrow;
-import static org.mockito.Mockito.mock;
-
 @NullMarked
 class SchemaReconcilerErrorTest extends DatabaseReconcilerErrorTestBase<Schema, CRStatus, SchemaReconciler> {
     private static final String RESOURCE_NAME = "test-schema";
@@ -24,20 +24,17 @@ class SchemaReconcilerErrorTest extends DatabaseReconcilerErrorTestBase<Schema, 
 
     @Override
     protected SchemaReconciler createReconciler(
-            KubernetesClient kubernetesClient,
-            PostgreSQLContextFactory contextFactory
-    ) {
+            KubernetesClient kubernetesClient, PostgreSQLContextFactory contextFactory) {
         schemaService = mock(SchemaService.class);
 
         return new SchemaReconciler(schemaService, kubernetesClient, contextFactory);
     }
 
     @Override
-    protected void stubCleanupStatementFailure(
-            CloseableDSLContext dsl,
-            DataAccessException exception
-    ) {
-        doThrow(exception).when(schemaService).dropSchema(ArgumentMatchers.eq(dsl), ArgumentMatchers.any(SchemaSpec.class));
+    protected void stubCleanupStatementFailure(CloseableDSLContext dsl, DataAccessException exception) {
+        doThrow(exception)
+                .when(schemaService)
+                .dropSchema(ArgumentMatchers.eq(dsl), ArgumentMatchers.any(SchemaSpec.class));
     }
 
     @Override
@@ -53,8 +50,7 @@ class SchemaReconcilerErrorTest extends DatabaseReconcilerErrorTestBase<Schema, 
                 .withName(RESOURCE_NAME)
                 .withNamespace(NAMESPACE)
                 .withGeneration(GENERATION)
-                .build()
-        );
+                .build());
         schema.setSpec(spec);
         schema.setStatus(new CRStatus().updatePhase(phase));
 

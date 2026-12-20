@@ -258,7 +258,7 @@ Enable the Git pre-commit hook, which runs `make lint` before each commit:
 git config core.hooksPath .githooks
 ```
 
-Run `make lint` to run `rumdl` and compile the Java sources (including Error Prone and NullAway checks), and `make lint-fix` to fix the Markdown problems that `rumdl` can fix.
+Run `make lint` to run `rumdl`, check Java formatting with Spotless, and compile the Java sources (including Error Prone and NullAway checks), and `make lint-fix` to format the Java code with Spotless and fix the Markdown problems that `rumdl` can fix.
 
 ### Development
 

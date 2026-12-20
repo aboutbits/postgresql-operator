@@ -1,8 +1,5 @@
 package it.aboutbits.postgresql._support;
 
-import org.jboss.logmanager.ExtLogRecord;
-import org.jspecify.annotations.NullMarked;
-
 import java.text.MessageFormat;
 import java.util.List;
 import java.util.Locale;
@@ -11,6 +8,8 @@ import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.logging.Handler;
 import java.util.logging.LogRecord;
 import java.util.logging.Logger;
+import org.jboss.logmanager.ExtLogRecord;
+import org.jspecify.annotations.NullMarked;
 
 /// Collects the log records of the logger of one class while it is open.
 @NullMarked
@@ -47,10 +46,7 @@ public final class LogCapture extends Handler implements AutoCloseable {
         return message.indexOf('{') >= 0 ? MessageFormat.format(message, parameters) : message;
     }
 
-    public static boolean mentions(
-            LogRecord logRecord,
-            String text
-    ) {
+    public static boolean mentions(LogRecord logRecord, String text) {
         return formattedMessage(logRecord).contains(text);
     }
 
@@ -60,8 +56,7 @@ public final class LogCapture extends Handler implements AutoCloseable {
     }
 
     @Override
-    public void flush() {
-    }
+    public void flush() {}
 
     @Override
     public void close() {

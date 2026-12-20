@@ -37,9 +37,10 @@ test-pg15:
 
 lint:
 	rumdl check .
-	./gradlew --console=colored --continue compileJava compileTestJava
+	./gradlew --console=colored --continue spotlessCheck compileJava compileTestJava
 
 lint-fix:
+	./gradlew --console=colored spotlessApply
 	rumdl check --fix .
 
 # Flag targets as phony, to tell `make` that these are no file targets
