@@ -1,8 +1,11 @@
 package it.aboutbits.postgresql.crd.clusterconnection;
 
 import io.javaoperatorsdk.operator.api.reconciler.Context;
+import io.javaoperatorsdk.operator.api.reconciler.ControllerConfiguration;
 import io.javaoperatorsdk.operator.api.reconciler.Reconciler;
 import io.javaoperatorsdk.operator.api.reconciler.UpdateControl;
+import io.quarkiverse.operatorsdk.annotations.AdditionalRBACRules;
+import io.quarkiverse.operatorsdk.annotations.RBACRule;
 import it.aboutbits.postgresql.core.BaseReconciler;
 import it.aboutbits.postgresql.core.CRPhase;
 import it.aboutbits.postgresql.core.CRStatus;
@@ -12,6 +15,13 @@ import lombok.extern.slf4j.Slf4j;
 import org.jspecify.annotations.NullMarked;
 
 @Slf4j
+@ControllerConfiguration(name = "postgresqlclusterconnectionreconciler")
+@AdditionalRBACRules({
+    @RBACRule(
+            apiGroups = {""},
+            resources = {"secrets"},
+            verbs = {"get"})
+})
 @RequiredArgsConstructor
 @NullMarked
 public class ClusterConnectionReconciler extends BaseReconciler<ClusterConnection, CRStatus>

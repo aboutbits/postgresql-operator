@@ -42,6 +42,11 @@ quarkus:
       # NOTE that this option is only considered when *not* in production mode
       # as applying the CRD to a production cluster could be dangerous if done automatically.
       apply: true
+      # The CRD check needs the ClusterRole `josdk-crd-validating-cluster-role`. Its name is fixed, so the charts of
+      # two QOSDK operators, such as this one and the AboutBits Garage Operator, cannot be installed in the same
+      # cluster.
+      # TODO Remove this comment when https://github.com/quarkiverse/quarkus-operator-sdk/issues/1439 is fixed and set validate to true.
+      validate: false
     # Whether controllers should only process events if the associated resource generation
     # has increased since the last reconciliation, otherwise will process all events.
     generation-aware: true
@@ -118,6 +123,10 @@ quarkus:
         property: envs.QUARKUS_LOG_CONSOLE_JSON_LOG_FORMAT
         value: ${quarkus.log.console.json.log-format}
         description: Specify the format of the produced JSON. Supported values are "DEFAULT", "ECS", and "GCP".
+      password-fingerprint-secret-name:
+        property: envs.POSTGRESQL_OPERATOR_PASSWORD_FINGERPRINT_SECRET_NAME
+        value: ${postgresql-operator.password-fingerprint.secret-name}
+        description: Name of the Secret in the operator namespace that stores the HMAC key for Role password fingerprints.
     values-schema:
       properties:
         # The type must be set explicitly for every non-scalar value, because the generated
@@ -172,6 +181,9 @@ quarkus:
       volume-mounts:
         expression: "{{- toYaml (.Values.operator.volumeMounts | default list) | nindent 12 }}"
         path: (kind == Deployment).spec.template.spec.containers.(name == ${quarkus.kubernetes.name}).volumeMounts
+      password-fingerprint-secret-resource-names:
+        expression: "{{ .Values.operator.envs.POSTGRESQL_OPERATOR_PASSWORD_FINGERPRINT_SECRET_NAME | quote }}"
+        path: (kind == Role && metadata.name == postgresql-operator-password-fingerprint-key).rules.(verbs[0] == get).resourceNames[0]
   kubernetes:
     name: postgresql-operator
     version: ${quarkus.application.version}
@@ -216,14 +228,20 @@ quarkus:
         QUARKUS_CONSOLE_COLOR: ${quarkus.console.color}
         QUARKUS_LOG_CONSOLE_JSON_ENABLED: ${quarkus.log.console.json.enabled}
         QUARKUS_LOG_CONSOLE_JSON_LOG_FORMAT: ${quarkus.log.console.json.log-format}
+        POSTGRESQL_OPERATOR_PASSWORD_FINGERPRINT_SECRET_NAME: ${postgresql-operator.password-fingerprint.secret-name}
     rbac:
-      # The operator creates the password fingerprint key Secret in its own namespace.
-      # `create` on Secrets is granted through this namespaced Role only, not through the ClusterRole of the Role controller,
-      # which would allow the operator to create Secrets in every namespace.
-      # `api-groups` is omitted, so the rule targets the core API group.
+      # The operator reads and creates the password fingerprint key Secret in its own namespace.
+      # `get` (scoped to that Secret) and `create` are granted through this namespaced Role so namespace-scoped
+      # Helm installs excluding the operator namespace still work, while keeping `create` on Secrets out of the
+      # controller ClusterRoles.
+      # `api-groups` is omitted, so the rules target the core API group.
       roles:
         postgresql-operator-password-fingerprint-key:
           policy-rules:
+            get-fingerprint-key-secret:
+              resources: secrets
+              resource-names: ${postgresql-operator.password-fingerprint.secret-name}
+              verbs: get
             create-secrets:
               resources: secrets
               verbs: create

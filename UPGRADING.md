@@ -31,6 +31,27 @@ operator:
     QUARKUS_LOG_CONSOLE_JSON_ENABLED: true
 ```
 
+### Controller names prefixed with `postgresql`
+
+`1.0.0` prefixes every controller name with `postgresql` (for example `postgresqldatabasereconciler`) so the chart's `ClusterRole` and binding names do not collide with other Quarkus Operator SDK operators installed in the same cluster.
+If you restrict controllers to specific namespaces via `QUARKUS_OPERATOR_SDK_CONTROLLERS_*_NAMESPACES` (in Helm `values.yaml` or on a non-Helm Deployment), add the `POSTGRESQL` prefix to every controller key before upgrading; otherwise, the operator ignores the old keys and falls back to `JOSDK_ALL_NAMESPACES` (and the Helm chart creates cluster-wide `ClusterRoleBinding` resources).
+
+| Before (`0.9.x`) | After (`1.0.0`) |
+| --- | --- |
+| `QUARKUS_OPERATOR_SDK_CONTROLLERS_CLUSTERCONNECTIONRECONCILER_NAMESPACES` | `QUARKUS_OPERATOR_SDK_CONTROLLERS_POSTGRESQLCLUSTERCONNECTIONRECONCILER_NAMESPACES` |
+| `QUARKUS_OPERATOR_SDK_CONTROLLERS_DATABASERECONCILER_NAMESPACES` | `QUARKUS_OPERATOR_SDK_CONTROLLERS_POSTGRESQLDATABASERECONCILER_NAMESPACES` |
+| `QUARKUS_OPERATOR_SDK_CONTROLLERS_SCHEMARECONCILER_NAMESPACES` | `QUARKUS_OPERATOR_SDK_CONTROLLERS_POSTGRESQLSCHEMARECONCILER_NAMESPACES` |
+| `QUARKUS_OPERATOR_SDK_CONTROLLERS_EXTENSIONRECONCILER_NAMESPACES` | `QUARKUS_OPERATOR_SDK_CONTROLLERS_POSTGRESQLEXTENSIONRECONCILER_NAMESPACES` |
+| `QUARKUS_OPERATOR_SDK_CONTROLLERS_ROLERECONCILER_NAMESPACES` | `QUARKUS_OPERATOR_SDK_CONTROLLERS_POSTGRESQLROLERECONCILER_NAMESPACES` |
+| `QUARKUS_OPERATOR_SDK_CONTROLLERS_GRANTRECONCILER_NAMESPACES` | `QUARKUS_OPERATOR_SDK_CONTROLLERS_POSTGRESQLGRANTRECONCILER_NAMESPACES` |
+| `QUARKUS_OPERATOR_SDK_CONTROLLERS_DEFAULTPRIVILEGERECONCILER_NAMESPACES` | `QUARKUS_OPERATOR_SDK_CONTROLLERS_POSTGRESQLDEFAULTPRIVILEGERECONCILER_NAMESPACES` |
+
+Additional RBAC changes in `1.0.0` (handled automatically by `helm upgrade`, except for the post-renderer and cross-namespace cases noted below):
+
+- Startup CRD validation is disabled (`quarkus.operator-sdk.crd.validate: false`), removing the shared `josdk-crd-validating-cluster-role` `ClusterRole` and its bindings so the chart installs cleanly alongside other Quarkus Operator SDK operators.
+- The chart now exposes `operator.envs.POSTGRESQL_OPERATOR_PASSWORD_FINGERPRINT_SECRET_NAME` and grants `get` on that Secret in the namespaced `postgresql-operator-password-fingerprint-key` `Role` in the operator namespace, so namespace-scoped Helm installs excluding the operator namespace no longer need a manual `Role` workaround. If you previously injected a custom Secret name via a post-renderer (`env` or `envFrom`), remove that override and set `operator.envs.POSTGRESQL_OPERATOR_PASSWORD_FINGERPRINT_SECRET_NAME` instead so both the Deployment and the `Role` use the same Secret name (`env` takes precedence over `envFrom`, and a post-renderer `env` override leaves the `Role` pointing at the default Secret).
+- `postgresqlclusterconnectionreconciler-cluster-role` now includes `get` on `secrets` (for `adminSecretRef`), so namespace-scoped installs where `ClusterConnectionReconciler` watches namespaces not watched by `RoleReconciler` can read admin Secrets in those watched namespaces without manual RBAC. A cross-namespace `adminSecretRef` pointing outside namespaces watched by `ClusterConnectionReconciler` or `RoleReconciler` still needs a `Role` and `RoleBinding` in the Secret's namespace granting the operator `ServiceAccount` `get` on that Secret.
+
 ## 0.8.x to 0.9.0
 
 ### Before applying the new CRDs

@@ -4,6 +4,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.awaitility.Awaitility.await;
 
 import io.fabric8.kubernetes.api.model.ConfigBuilder;
+import io.fabric8.kubernetes.api.model.EnvVar;
 import io.fabric8.kubernetes.api.model.HasMetadata;
 import io.fabric8.kubernetes.api.model.LocalObjectReference;
 import io.fabric8.kubernetes.api.model.Quantity;
@@ -11,14 +12,21 @@ import io.fabric8.kubernetes.api.model.ServiceAccount;
 import io.fabric8.kubernetes.api.model.Volume;
 import io.fabric8.kubernetes.api.model.VolumeMount;
 import io.fabric8.kubernetes.api.model.apps.Deployment;
+import io.fabric8.kubernetes.api.model.rbac.ClusterRole;
 import io.fabric8.kubernetes.api.model.rbac.ClusterRoleBinding;
+import io.fabric8.kubernetes.api.model.rbac.Role;
 import io.fabric8.kubernetes.api.model.rbac.RoleBinding;
 import io.fabric8.kubernetes.api.model.rbac.Subject;
 import io.fabric8.kubernetes.api.model.rbac.SubjectBuilder;
 import io.fabric8.kubernetes.client.KubernetesClient;
 import io.fabric8.kubernetes.client.utils.Serialization;
+import io.javaoperatorsdk.operator.Operator;
+import io.quarkiverse.operatorsdk.runtime.RunTimeControllerConfiguration;
+import io.quarkiverse.operatorsdk.runtime.RunTimeOperatorConfiguration;
 import io.quarkus.test.junit.QuarkusTest;
 import io.smallrye.common.process.ProcessBuilder;
+import io.smallrye.config.EnvConfigSource;
+import io.smallrye.config.SmallRyeConfigBuilder;
 import java.io.ByteArrayInputStream;
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
@@ -31,6 +39,8 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
+import java.util.Optional;
+import java.util.stream.Collectors;
 import lombok.extern.slf4j.Slf4j;
 import org.eclipse.microprofile.config.inject.ConfigProperty;
 import org.jspecify.annotations.NullMarked;
@@ -55,22 +65,30 @@ class HelmTest {
             List.of("clusterconnection", "database", "schema", "extension", "role", "grant", "defaultprivilege");
 
     private static final String RELEASE_NAMESPACE = "postgresql-operator-system";
+    private static final String PASSWORD_FINGERPRINT_ROLE_NAME = "postgresql-operator-password-fingerprint-key";
 
     private final String chartName;
     /// Dekorate uses this value for the Deployment name and for the container name.
     private final String kubernetesName;
     private final String rootValuesAlias;
+    private final String passwordFingerprintSecretName;
     private final KubernetesClient kubernetesClient;
+    private final Operator operator;
 
     HelmTest(
             KubernetesClient kubernetesClient,
+            Operator operator,
             @ConfigProperty(name = "quarkus.helm.name") String chartName,
             @ConfigProperty(name = "quarkus.kubernetes.name") String kubernetesName,
-            @ConfigProperty(name = "quarkus.helm.values-root-alias", defaultValue = "app") String rootValuesAlias) {
+            @ConfigProperty(name = "quarkus.helm.values-root-alias", defaultValue = "app") String rootValuesAlias,
+            @ConfigProperty(name = "postgresql-operator.password-fingerprint.secret-name")
+                    String passwordFingerprintSecretName) {
         this.kubernetesClient = kubernetesClient;
+        this.operator = operator;
         this.chartName = chartName;
         this.kubernetesName = kubernetesName;
         this.rootValuesAlias = rootValuesAlias;
+        this.passwordFingerprintSecretName = passwordFingerprintSecretName;
     }
 
     @Test
@@ -161,15 +179,20 @@ class HelmTest {
 
         // ./templates/
         assertThat(chartPath.resolve("templates/clusterrole.yaml")).exists();
-        assertThat(chartPath.resolve("templates/clusterrolebinding.yaml")).exists();
         assertThat(chartPath.resolve("templates/deployment.yaml")).exists();
-        // The namespaced Role that grants `create` on the password fingerprint key Secret
+        // The namespaced Role that grants `get` and `create` for the password fingerprint key Secret
         assertThat(chartPath.resolve("templates/role.yaml")).exists();
         assertThat(chartPath.resolve("templates/rolebinding.yaml")).exists();
         assertThat(chartPath.resolve("templates/service.yaml")).exists();
         assertThat(chartPath.resolve("templates/serviceaccount.yaml")).exists();
+        // `quarkus.operator-sdk.crd.validate: false`: its ClusterRole has a fixed name that another QOSDK chart also
+        // uses.
+        assertThat(chartPath.resolve("templates/clusterrolebinding.yaml")).doesNotExist();
         assertThat(chartPath.resolve("templates/validating-clusterrolebinding.yaml"))
-                .exists();
+                .doesNotExist();
+        assertThat(chartPath.resolve("templates/clusterrole.yaml"))
+                .content()
+                .doesNotContain("josdk-crd-validating-cluster-role");
 
         // The indent of each expression has to match the depth of its field in the Deployment.
         // A wrong `nindent` produces invalid YAML as soon as a user sets the value.
@@ -183,7 +206,7 @@ class HelmTest {
                 .contains("volumeMounts: {{- toYaml (.Values.operator.volumeMounts | default list) | nindent 12 }}");
 
         for (var crdName : CRD_NAMES) {
-            assertThat(chartPath.resolve("templates/%sreconciler-crd-role-binding.yaml".formatted(crdName)))
+            assertThat(chartPath.resolve("templates/%s-crd-role-binding.yaml".formatted(controllerName(crdName))))
                     .exists();
         }
 
@@ -434,11 +457,38 @@ class HelmTest {
 
         // then
         var operator = operatorSubject(items);
+        var clusterRoles = itemsOf(items, ClusterRole.class);
         var bindings = itemsOf(items, ClusterRoleBinding.class);
 
+        assertThat(clusterRoles)
+                .extracting(role -> role.getMetadata().getName())
+                .containsExactlyInAnyOrderElementsOf(CRD_NAMES.stream()
+                        .map(crdName -> "%s-cluster-role".formatted(controllerName(crdName)))
+                        .toList());
+
+        assertThat(clusterRoles)
+                .filteredOn(role -> Objects.equals(
+                        role.getMetadata().getName(), "postgresqlclusterconnectionreconciler-cluster-role"))
+                .singleElement()
+                .satisfies(role -> assertThat(role.getRules())
+                        .filteredOn(rule -> rule.getResources().contains("secrets"))
+                        .singleElement()
+                        .satisfies(rule -> {
+                            assertThat(rule.getApiGroups()).containsExactly("");
+                            assertThat(rule.getResources()).containsExactly("secrets");
+                            assertThat(rule.getVerbs()).containsExactly("get");
+                        }));
+
         // Without these bindings the operator cannot reconcile any CRD, yet its Pod still starts.
+        assertThat(bindings)
+                .extracting(binding -> binding.getMetadata().getName())
+                .containsExactlyInAnyOrderElementsOf(CRD_NAMES.stream()
+                        .map(crdName -> "%s-role-binding".formatted(controllerName(crdName)))
+                        .toList());
+
         for (var crdName : CRD_NAMES) {
-            var clusterRole = "%sreconciler-cluster-role".formatted(crdName);
+            var clusterRole = "%s-cluster-role".formatted(controllerName(crdName));
+            var bindingName = "%s-role-binding".formatted(controllerName(crdName));
 
             assertThat(bindings)
                     .filteredOn(
@@ -446,10 +496,90 @@ class HelmTest {
                     .withFailMessage("The chart must bind %s cluster-wide", clusterRole)
                     .singleElement()
                     .satisfies(binding -> {
+                        assertThat(binding.getMetadata().getName()).isEqualTo(bindingName);
                         assertThat(binding.getRoleRef().getKind()).isEqualTo("ClusterRole");
                         assertThat(binding.getSubjects()).containsExactly(operator);
                     });
         }
+    }
+
+    @Test
+    @DisplayName(
+            "When the chart is rendered, the password fingerprint Role should grant get on the named Secret and create on Secrets")
+    void helmTemplate_grantsPasswordFingerprintSecretPermissions() {
+        // when
+        var items = render("rbac-fingerprint-render-test", "--namespace", RELEASE_NAMESPACE);
+
+        // then
+        assertPasswordFingerprintSecretPermissions(items, passwordFingerprintSecretName);
+    }
+
+    @Test
+    @DisplayName(
+            "When a custom password fingerprint Secret name is configured, both the Deployment and Role should use it")
+    void helmTemplate_usesCustomPasswordFingerprintSecretName() {
+        // given
+        var customSecretName = "custom-fingerprint-key";
+
+        // when
+        var items = render(
+                "rbac-fingerprint-custom-render-test",
+                "--namespace",
+                RELEASE_NAMESPACE,
+                "--set-string",
+                "%s.envs.POSTGRESQL_OPERATOR_PASSWORD_FINGERPRINT_SECRET_NAME=%s"
+                        .formatted(rootValuesAlias, customSecretName));
+
+        // then
+        assertPasswordFingerprintSecretPermissions(items, customSecretName);
+    }
+
+    private static void assertPasswordFingerprintSecretPermissions(List<HasMetadata> items, String expectedSecretName) {
+        var operator = operatorSubject(items);
+        var roles = itemsOf(items, Role.class);
+        var roleBindings = itemsOf(items, RoleBinding.class);
+        var deployments = itemsOf(items, Deployment.class);
+
+        assertThat(deployments).singleElement().satisfies(deployment -> {
+            assertThat(effectiveNamespace(deployment)).isEqualTo(RELEASE_NAMESPACE);
+            assertThat(deployment.getSpec().getTemplate().getSpec().getContainers())
+                    .singleElement()
+                    .satisfies(container -> assertThat(container.getEnv())
+                            .filteredOn(env -> Objects.equals(
+                                    env.getName(), "POSTGRESQL_OPERATOR_PASSWORD_FINGERPRINT_SECRET_NAME"))
+                            .singleElement()
+                            .satisfies(env -> assertThat(env.getValue()).isEqualTo(expectedSecretName)));
+        });
+
+        assertThat(roles)
+                .filteredOn(role -> Objects.equals(role.getMetadata().getName(), PASSWORD_FINGERPRINT_ROLE_NAME))
+                .singleElement()
+                .satisfies(role -> {
+                    assertThat(effectiveNamespace(role)).isEqualTo(RELEASE_NAMESPACE);
+                    assertThat(role.getRules()).hasSize(2);
+                    assertThat(role.getRules())
+                            .anySatisfy(rule -> {
+                                assertThat(rule.getApiGroups()).containsExactly("");
+                                assertThat(rule.getResources()).containsExactly("secrets");
+                                assertThat(rule.getResourceNames()).containsExactly(expectedSecretName);
+                                assertThat(rule.getVerbs()).containsExactly("get");
+                            })
+                            .anySatisfy(rule -> {
+                                assertThat(rule.getApiGroups()).containsExactly("");
+                                assertThat(rule.getResources()).containsExactly("secrets");
+                                assertThat(rule.getResourceNames()).isEmpty();
+                                assertThat(rule.getVerbs()).containsExactly("create");
+                            });
+                });
+
+        assertThat(roleBindings)
+                .filteredOn(binding -> Objects.equals(binding.getRoleRef().getKind(), "Role")
+                        && Objects.equals(binding.getRoleRef().getName(), PASSWORD_FINGERPRINT_ROLE_NAME))
+                .singleElement()
+                .satisfies(binding -> {
+                    assertThat(effectiveNamespace(binding)).isEqualTo(RELEASE_NAMESPACE);
+                    assertThat(binding.getSubjects()).containsExactly(operator);
+                });
     }
 
     @Test
@@ -462,37 +592,73 @@ class HelmTest {
         for (var crdName : CRD_NAMES) {
             args.add("--set-string");
             // Helm splits a `--set` value at a comma, unless it is escaped.
-            args.add("%s.envs.QUARKUS_OPERATOR_SDK_CONTROLLERS_%sRECONCILER_NAMESPACES=%s-a\\,%s-b"
-                    .formatted(rootValuesAlias, crdName.toUpperCase(Locale.ROOT), crdName, crdName));
+            args.add("%s.envs.QUARKUS_OPERATOR_SDK_CONTROLLERS_%s_NAMESPACES=%s-a\\,%s-b"
+                    .formatted(rootValuesAlias, controllerName(crdName).toUpperCase(Locale.ROOT), crdName, crdName));
         }
 
         // when
         var items = render("rbac-namespaces-render-test", args.toArray(String[]::new));
 
         // then
-        var operator = operatorSubject(items);
+        var operatorSubject = operatorSubject(items);
         var roleBindings = itemsOf(items, RoleBinding.class);
         var clusterRoleBindings = itemsOf(items, ClusterRoleBinding.class);
+        var deployments = itemsOf(items, Deployment.class);
+
+        assertThat(clusterRoleBindings)
+                .withFailMessage("The chart must not create any ClusterRoleBinding when namespaces are listed")
+                .isEmpty();
+
+        assertThat(deployments).hasSize(1);
+        var containers =
+                deployments.getFirst().getSpec().getTemplate().getSpec().getContainers();
+        assertThat(containers).hasSize(1);
+        var renderedEnv = containers.getFirst().getEnv().stream()
+                .filter(env -> env.getName() != null && env.getValue() != null)
+                .collect(Collectors.toMap(EnvVar::getName, EnvVar::getValue));
+        var runtimeConfig = new SmallRyeConfigBuilder()
+                .addDiscoveredConverters()
+                .withSources(new EnvConfigSource(renderedEnv, EnvConfigSource.ORDINAL))
+                .withMapping(RunTimeOperatorConfiguration.class)
+                .build()
+                .getConfigMapping(RunTimeOperatorConfiguration.class);
+
+        assertThat(operator.getRegisteredControllers())
+                .extracting(controller -> controller.getConfiguration().getName())
+                .containsExactlyInAnyOrderElementsOf(
+                        CRD_NAMES.stream().map(HelmTest::controllerName).toList());
 
         for (var crdName : CRD_NAMES) {
-            var clusterRole = "%sreconciler-cluster-role".formatted(crdName);
+            var controllerName = controllerName(crdName);
+            var clusterRole = "%s-cluster-role".formatted(controllerName);
+            var expectedNamespaces = List.of("%s-a".formatted(crdName), "%s-b".formatted(crdName));
+
+            assertThat(Optional.ofNullable(runtimeConfig.controllers().get(controllerName))
+                            .flatMap(RunTimeControllerConfiguration::namespaces))
+                    .withFailMessage(
+                            "SmallRye Config must bind the rendered env var to registered controller %s",
+                            controllerName)
+                    .contains(expectedNamespaces);
 
             assertThat(roleBindings)
                     .filteredOn(
                             binding -> clusterRole.equals(binding.getRoleRef().getName()))
                     .allSatisfy(binding -> {
                         assertThat(binding.getRoleRef().getKind()).isEqualTo("ClusterRole");
-                        assertThat(binding.getSubjects()).containsExactly(operator);
+                        assertThat(binding.getSubjects()).containsExactly(operatorSubject);
                     })
                     .extracting(binding -> binding.getMetadata().getNamespace())
-                    .containsExactlyInAnyOrder("%s-a".formatted(crdName), "%s-b".formatted(crdName));
-
-            assertThat(clusterRoleBindings)
-                    .filteredOn(
-                            binding -> clusterRole.equals(binding.getRoleRef().getName()))
-                    .withFailMessage("The chart must not bind %s cluster-wide when namespaces are listed", clusterRole)
-                    .isEmpty();
+                    .containsExactlyInAnyOrderElementsOf(expectedNamespaces);
         }
+    }
+
+    private static String effectiveNamespace(HasMetadata item) {
+        var namespace = item.getMetadata().getNamespace();
+        return namespace == null || namespace.isEmpty() ? RELEASE_NAMESPACE : namespace;
+    }
+
+    private static String controllerName(String crdName) {
+        return "postgresql%sreconciler".formatted(crdName);
     }
 
     /// Renders the chart with `helm template` and returns its only Deployment.

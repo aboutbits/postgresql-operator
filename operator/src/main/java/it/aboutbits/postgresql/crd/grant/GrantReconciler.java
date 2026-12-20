@@ -5,6 +5,7 @@ import static it.aboutbits.postgresql.core.SQLUtil.isPublicRole;
 import io.fabric8.kubernetes.client.KubernetesClient;
 import io.javaoperatorsdk.operator.api.reconciler.Cleaner;
 import io.javaoperatorsdk.operator.api.reconciler.Context;
+import io.javaoperatorsdk.operator.api.reconciler.ControllerConfiguration;
 import io.javaoperatorsdk.operator.api.reconciler.DeleteControl;
 import io.javaoperatorsdk.operator.api.reconciler.Reconciler;
 import io.javaoperatorsdk.operator.api.reconciler.UpdateControl;
@@ -33,6 +34,7 @@ import org.jooq.DSLContext;
 import org.jspecify.annotations.NullMarked;
 
 @Slf4j
+@ControllerConfiguration(name = "postgresqlgrantreconciler")
 @RequiredArgsConstructor
 @NullMarked
 public class GrantReconciler extends BaseReconciler<Grant, CRStatus> implements Reconciler<Grant>, Cleaner<Grant> {
