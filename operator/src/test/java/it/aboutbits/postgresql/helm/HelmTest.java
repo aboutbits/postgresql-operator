@@ -811,6 +811,10 @@ class HelmTest {
                 .withFailMessage("Helm template failed:%n%s", result.stderr())
                 .isZero();
 
+        if (!result.stderr().isBlank()) {
+            log.warn("Helm template stderr:{}{}", System.lineSeparator(), result.stderr());
+        }
+
         return kubernetesClient
                 .load(new ByteArrayInputStream(result.stdout().getBytes(StandardCharsets.UTF_8)))
                 .items();
