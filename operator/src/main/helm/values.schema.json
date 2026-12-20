@@ -1,0 +1,22 @@
+{
+  "properties": {
+    "operator": {
+      "properties": {
+        "nodeSelector": {
+          "description": "Node selector constraints for Pod scheduling",
+          "anyOf": [
+            {
+              "type": "object",
+              "additionalProperties": {
+                "type": "string"
+              }
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      }
+    }
+  }
+}

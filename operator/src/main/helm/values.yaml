@@ -2,11 +2,12 @@
 # This file adds default values that the quarkus-helm extension does not generate.
 #
 # Why it exists: the `quarkus.helm.expressions` in `application.yml` create the list fields
-# `imagePullSecrets`, `volumes` and `volumeMounts` of the operator Deployment, but an expression
-# adds no entry to the generated `values.yaml`. A `quarkus.helm.values` entry cannot do it
-# either: it creates a missing field only with a default value, and the Quarkus configuration
-# cannot express an empty list.
+# `imagePullSecrets`, `tolerations`, `volumes`, and `volumeMounts` on the operator Deployment,
+# but an expression adds no entry to the generated `values.yaml`. A `quarkus.helm.values` entry
+# cannot do it either: it creates a missing field only with a default value, and the Quarkus
+# configuration cannot express an empty list.
 operator:
   imagePullSecrets: []
+  tolerations: []
   volumes: []
   volumeMounts: []

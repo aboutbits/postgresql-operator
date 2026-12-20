@@ -7,8 +7,10 @@ import io.fabric8.kubernetes.api.model.ConfigBuilder;
 import io.fabric8.kubernetes.api.model.EnvVar;
 import io.fabric8.kubernetes.api.model.HasMetadata;
 import io.fabric8.kubernetes.api.model.LocalObjectReference;
+import io.fabric8.kubernetes.api.model.NodeSelectorRequirement;
 import io.fabric8.kubernetes.api.model.Quantity;
 import io.fabric8.kubernetes.api.model.ServiceAccount;
+import io.fabric8.kubernetes.api.model.Toleration;
 import io.fabric8.kubernetes.api.model.Volume;
 import io.fabric8.kubernetes.api.model.VolumeMount;
 import io.fabric8.kubernetes.api.model.apps.Deployment;
@@ -58,7 +60,8 @@ class HelmTest {
     private static final String ENV_VAR_KUBECONFIG = "KUBECONFIG";
 
     /// The Pod and Container list fields that the chart exposes as free-form Helm values.
-    private static final List<String> LIST_VALUES = List.of("imagePullSecrets", "volumes", "volumeMounts");
+    private static final List<String> LIST_VALUES =
+            List.of("tolerations", "imagePullSecrets", "volumes", "volumeMounts");
 
     private static final String CRD_GROUP = "postgresql.aboutbits.it";
     private static final List<String> CRD_NAMES =
@@ -125,6 +128,7 @@ class HelmTest {
 
         Objects.requireNonNull(operatorValues, "operatorValues should not be null");
         assertThat(operatorValues.get("image")).isNotNull();
+        assertThat(operatorValues.get("affinity")).isEqualTo(Map.of());
 
         // The list values must default to a real empty list.
         // `operator/src/main/helm/values.yaml` provides these defaults.
@@ -147,14 +151,35 @@ class HelmTest {
                 serialization.unmarshal(Files.newInputStream(chartPath.resolve("values.schema.json")), JsonNode.class);
 
         assertThat(valuesSchema.at("/properties/app").isMissingNode()).isTrue();
-        assertThat(valuesSchema
-                        .at("/properties/%s/properties/affinity/type".formatted(rootValuesAlias))
-                        .asString())
-                .isEqualTo("object");
+        for (var objectValue : List.of("affinity", "resources")) {
+            var schemaProperty =
+                    valuesSchema.at("/properties/%s/properties/%s".formatted(rootValuesAlias, objectValue));
 
-        var resourcesSchema = valuesSchema.at("/properties/%s/properties/resources".formatted(rootValuesAlias));
-        assertThat(resourcesSchema.path("type").asString()).isEqualTo("object");
-        assertThat(resourcesSchema.path("description").asString()).isNotBlank();
+            assertThat(schemaProperty.path("type").asString())
+                    .withFailMessage(
+                            "%s.%s should be typed as an object in values.schema.json", rootValuesAlias, objectValue)
+                    .isEqualTo("object");
+            assertThat(schemaProperty.path("description").asString())
+                    .withFailMessage(
+                            "%s.%s should have a description in values.schema.json", rootValuesAlias, objectValue)
+                    .isNotBlank();
+        }
+
+        // `nodeSelector` has no default in `values.yaml`, so Helm keeps `nodeSelector: null` overrides
+        // instead of deleting them; `anyOf` allows both objects and `null`.
+        var nodeSelectorSchema = valuesSchema.at("/properties/%s/properties/nodeSelector".formatted(rootValuesAlias));
+        assertThat(nodeSelectorSchema.path("description").asString()).isNotBlank();
+        assertThat(nodeSelectorSchema.path("anyOf"))
+                .extracting(node -> node.path("type").asString())
+                .containsExactlyInAnyOrder("object", "null");
+        assertThat(nodeSelectorSchema.path("anyOf"))
+                .filteredOn(node -> Objects.equals(node.path("type").asString(), "object"))
+                .singleElement()
+                .satisfies(objectSchema -> assertThat(objectSchema
+                                .path("additionalProperties")
+                                .path("type")
+                                .asString())
+                        .isEqualTo("string"));
 
         for (var listValue : LIST_VALUES) {
             var schemaProperty = valuesSchema.at("/properties/%s/properties/%s".formatted(rootValuesAlias, listValue));
@@ -199,6 +224,8 @@ class HelmTest {
         assertThat(chartPath.resolve("templates/deployment.yaml"))
                 .content()
                 .contains("affinity: {{- toYaml (.Values.operator.affinity | default dict) | nindent 8 }}")
+                .contains("nodeSelector: {{- toYaml (.Values.operator.nodeSelector | default dict) | nindent 8 }}")
+                .contains("tolerations: {{- toYaml (.Values.operator.tolerations | default list) | nindent 8 }}")
                 .contains(
                         "imagePullSecrets: {{- toYaml (.Values.operator.imagePullSecrets | default list) | nindent 8 }}")
                 .contains("volumes: {{- toYaml (.Values.operator.volumes | default list) | nindent 8 }}")
@@ -275,6 +302,8 @@ class HelmTest {
                     assertThat(deployment.getSpec()).isNotNull().satisfies(spec -> {
                         var podSpec = spec.getTemplate().getSpec();
 
+                        assertThat(podSpec.getNodeSelector()).isEmpty();
+                        assertThat(podSpec.getTolerations()).isEmpty();
                         assertThat(podSpec.getImagePullSecrets()).isEmpty();
                         assertThat(podSpec.getVolumes()).isEmpty();
 
@@ -315,6 +344,116 @@ class HelmTest {
         } finally {
             Files.deleteIfExists(kubeConfigPath);
         }
+    }
+
+    @Test
+    @DisplayName(
+            "When the chart is rendered with affinity, nodeSelector, and tolerations, the deployment should include them")
+    void helmTemplate_rendersPodScheduling() throws IOException {
+        // given / when
+        var deployment = renderDeploymentWithValues("scheduling-render-test", """
+                operator:
+                  affinity:
+                    nodeAffinity:
+                      requiredDuringSchedulingIgnoredDuringExecution:
+                        nodeSelectorTerms:
+                          - matchExpressions:
+                              - key: topology.kubernetes.io/zone
+                                operator: In
+                                values:
+                                  - eu-central-1a
+                  nodeSelector:
+                    disktype: ssd
+                    workload: operators
+                  tolerations:
+                    - key: dedicated
+                      operator: Equal
+                      value: operators
+                      effect: NoSchedule
+                    - key: node.kubernetes.io/unreachable
+                      operator: Exists
+                      effect: NoExecute
+                      tolerationSeconds: 300
+                """);
+
+        // then
+        var podSpec = deployment.getSpec().getTemplate().getSpec();
+
+        assertThat(podSpec.getAffinity()).isNotNull().satisfies(affinity -> {
+            assertThat(affinity.getNodeAffinity()).isNotNull();
+            var terms = affinity.getNodeAffinity()
+                    .getRequiredDuringSchedulingIgnoredDuringExecution()
+                    .getNodeSelectorTerms();
+            assertThat(terms)
+                    .singleElement()
+                    .satisfies(term -> assertThat(term.getMatchExpressions())
+                            .singleElement()
+                            .satisfies((NodeSelectorRequirement requirement) -> {
+                                assertThat(requirement.getKey()).isEqualTo("topology.kubernetes.io/zone");
+                                assertThat(requirement.getOperator()).isEqualTo("In");
+                                assertThat(requirement.getValues()).containsExactly("eu-central-1a");
+                            }));
+        });
+
+        assertThat(podSpec.getNodeSelector())
+                .containsExactlyInAnyOrderEntriesOf(Map.of("disktype", "ssd", "workload", "operators"));
+
+        assertThat(podSpec.getTolerations())
+                .hasSize(2)
+                .satisfiesExactly(
+                        (Toleration first) -> {
+                            assertThat(first.getKey()).isEqualTo("dedicated");
+                            assertThat(first.getOperator()).isEqualTo("Equal");
+                            assertThat(first.getValue()).isEqualTo("operators");
+                            assertThat(first.getEffect()).isEqualTo("NoSchedule");
+                            assertThat(first.getTolerationSeconds()).isNull();
+                        },
+                        (Toleration second) -> {
+                            assertThat(second.getKey()).isEqualTo("node.kubernetes.io/unreachable");
+                            assertThat(second.getOperator()).isEqualTo("Exists");
+                            assertThat(second.getEffect()).isEqualTo("NoExecute");
+                            assertThat(second.getTolerationSeconds()).isEqualTo(300L);
+                        });
+    }
+
+    @Test
+    @DisplayName(
+            "When affinity, nodeSelector, and tolerations are set to null, the deployment should render empty scheduling fields")
+    void helmTemplate_clearsPodSchedulingWhenNull() throws IOException {
+        // given / when
+        var deployment = renderDeploymentWithValues("scheduling-null-render-test", """
+                operator:
+                  affinity: null
+                  nodeSelector: null
+                  tolerations: null
+                """);
+
+        // then
+        var podSpec = deployment.getSpec().getTemplate().getSpec();
+
+        assertThat(podSpec.getAffinity())
+                .satisfiesAnyOf(affinity -> assertThat(affinity).isNull(), affinity -> {
+                    assertThat(affinity.getNodeAffinity()).isNull();
+                    assertThat(affinity.getPodAffinity()).isNull();
+                    assertThat(affinity.getPodAntiAffinity()).isNull();
+                });
+        assertThat(podSpec.getNodeSelector()).isEmpty();
+        assertThat(podSpec.getTolerations()).isEmpty();
+    }
+
+    @Test
+    @DisplayName("When nodeSelector contains a non-string value, helm template should reject it")
+    void helmTemplate_rejectsNonStringNodeSelectorValue() throws IOException {
+        // given / when
+        var result = runHelmTemplateWithValues("node-selector-invalid-test", """
+                operator:
+                  nodeSelector:
+                    rack: 42
+                """);
+
+        // then
+        assertThat(result.exitCode()).isNotZero();
+        assertThat(result.stderr()).containsAnyOf("/operator/nodeSelector/rack", "operator.nodeSelector.rack");
     }
 
     @Test
@@ -661,20 +800,23 @@ class HelmTest {
         return "postgresql%sreconciler".formatted(crdName);
     }
 
-    /// Renders the chart with `helm template` and returns its only Deployment.
-    private Deployment renderDeployment(String releaseName, String... args) {
-        var deployments = itemsOf(render(releaseName, args), Deployment.class);
-
-        assertThat(deployments)
-                .withFailMessage("The rendered chart must contain exactly one Deployment")
-                .hasSize(1);
-
-        return deployments.getFirst();
-    }
-
     /// Renders the chart with `helm template` and returns all rendered items.
     /// `helm template` needs no cluster, and it validates the values against values.schema.json.
     private List<HasMetadata> render(String releaseName, String... args) {
+        return parseRenderedItems(runHelmTemplate(releaseName, args));
+    }
+
+    private List<HasMetadata> parseRenderedItems(HelmTemplateResult result) {
+        assertThat(result.exitCode())
+                .withFailMessage("Helm template failed:%n%s", result.stderr())
+                .isZero();
+
+        return kubernetesClient
+                .load(new ByteArrayInputStream(result.stdout().getBytes(StandardCharsets.UTF_8)))
+                .items();
+    }
+
+    private HelmTemplateResult runHelmTemplate(String releaseName, String... args) {
         var chartPath = chartPath();
 
         assertThat(chartPath)
@@ -690,7 +832,8 @@ class HelmTest {
         var holder = new Object() {
             int exitCode;
         };
-        var renderedOutput = new StringBuilder();
+        var stdout = new StringBuilder();
+        var stderr = new StringBuilder();
 
         ProcessBuilder.newBuilder(
                         command.getFirst(), command.subList(1, command.size()).toArray(String[]::new))
@@ -699,19 +842,15 @@ class HelmTest {
                     return true;
                 })
                 .error()
-                .consumeLinesWith(8192, log::error)
+                .consumeLinesWith(8192, line -> stderr.append(line).append(System.lineSeparator()))
                 .output()
-                .consumeLinesWith(65536, line -> renderedOutput.append(line).append(System.lineSeparator()))
+                .consumeLinesWith(65536, line -> stdout.append(line).append(System.lineSeparator()))
                 .run();
 
-        assertThat(holder.exitCode)
-                .withFailMessage("Helm template failed, see the logged error output")
-                .isZero();
-
-        return kubernetesClient
-                .load(new ByteArrayInputStream(renderedOutput.toString().getBytes(StandardCharsets.UTF_8)))
-                .items();
+        return new HelmTemplateResult(holder.exitCode, stdout.toString(), stderr.toString());
     }
+
+    private record HelmTemplateResult(int exitCode, String stdout, String stderr) {}
 
     private static <T extends HasMetadata> List<T> itemsOf(List<HasMetadata> items, Class<T> type) {
         return items.stream().filter(type::isInstance).map(type::cast).toList();
@@ -743,11 +882,23 @@ class HelmTest {
         return Paths.get("build", "helm", "kubernetes", chartName);
     }
 
+    /// Renders the chart with `helm template` using inline values YAML and returns its only Deployment.
     private Deployment renderDeploymentWithValues(String releaseName, String valuesYaml) throws IOException {
+        var deployments =
+                itemsOf(parseRenderedItems(runHelmTemplateWithValues(releaseName, valuesYaml)), Deployment.class);
+
+        assertThat(deployments)
+                .withFailMessage("The rendered chart must contain exactly one Deployment")
+                .hasSize(1);
+
+        return deployments.getFirst();
+    }
+
+    private HelmTemplateResult runHelmTemplateWithValues(String releaseName, String valuesYaml) throws IOException {
         var valuesPath = Files.createTempFile("values-helm-test-", ".yaml");
         try {
             Files.writeString(valuesPath, valuesYaml);
-            return renderDeployment(
+            return runHelmTemplate(
                     releaseName, "--values", valuesPath.toAbsolutePath().toString());
         } finally {
             Files.deleteIfExists(valuesPath);

@@ -1,5 +1,9 @@
 ---
 # See https://quarkus.io/guides/deploying-to-kubernetes#using-existing-resources
+# Why `affinity: {}` lives here: `quarkus-helm` drops `{}` from `src/main/helm/values.yaml`
+# during map flattening and cannot express an empty map in `application.yml`, so the baseline
+# Deployment must carry it for `values.yaml` to include `affinity: {}`.
+# (`nodeSelector: {}` cannot live here because Dekorate omits empty maps on `PodSpec.nodeSelector`.)
 apiVersion: apps/v1
 kind: Deployment
 metadata:
