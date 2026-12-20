@@ -1,0 +1,5 @@
+# Commits that git blame skips, because they mainly reformat the code.
+# Local git blame needs once per clone: git config blame.ignoreRevsFile ':(optional).git-blame-ignore-revs'
+
+# Add Spotless with Palantir Java Format (#130)
+ebaa67605ec0652fbb835ce1cd34247c48540d97

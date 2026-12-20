@@ -236,6 +236,7 @@ These instructions will get you a copy of the project up and running on your loc
 To build the project, the following prerequisites must be met:
 
 - Java JDK (e.g. [OpenJDK](https://openjdk.java.net/))
+- Git 2.53 or later, so that `git blame` works with `:(optional)` on checkouts without `.git-blame-ignore-revs` (older Git fails with `:(optional)`, and Git 2.52 crashes when the file is missing)
 - [Gradle](https://gradle.org/) (Optional)
 - [Docker](https://www.docker.com/)
 - Markdown linter [`rumdl`](https://github.com/rvben/rumdl), for `make lint` and the Git pre-commit hook: `brew install rumdl`
@@ -250,6 +251,12 @@ make init
 # or
 
 ../gradlew --console=colored :operator:quarkusBuild
+```
+
+`make init` also configures `git blame` to skip the bulk-reformatting commits listed in `.git-blame-ignore-revs` (pass `--ignore-revs-file ''` to `git blame` when you need full attribution for a squashed commit). In an existing clone, run this command once:
+
+```bash
+git config blame.ignoreRevsFile ':(optional).git-blame-ignore-revs'
 ```
 
 Enable the Git pre-commit hook, which runs `make lint` before each commit:

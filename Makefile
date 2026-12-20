@@ -1,6 +1,7 @@
 ### SETUP
 
 init:
+	git config blame.ignoreRevsFile ':(optional).git-blame-ignore-revs'
 	$(MAKE) install
 
 install:
