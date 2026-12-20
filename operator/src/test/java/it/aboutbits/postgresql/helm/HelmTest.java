@@ -6,6 +6,7 @@ import static org.awaitility.Awaitility.await;
 import io.fabric8.kubernetes.api.model.ConfigBuilder;
 import io.fabric8.kubernetes.api.model.HasMetadata;
 import io.fabric8.kubernetes.api.model.LocalObjectReference;
+import io.fabric8.kubernetes.api.model.Quantity;
 import io.fabric8.kubernetes.api.model.ServiceAccount;
 import io.fabric8.kubernetes.api.model.Volume;
 import io.fabric8.kubernetes.api.model.VolumeMount;
@@ -133,6 +134,10 @@ class HelmTest {
                         .asString())
                 .isEqualTo("object");
 
+        var resourcesSchema = valuesSchema.at("/properties/%s/properties/resources".formatted(rootValuesAlias));
+        assertThat(resourcesSchema.path("type").asString()).isEqualTo("object");
+        assertThat(resourcesSchema.path("description").asString()).isNotBlank();
+
         for (var listValue : LIST_VALUES) {
             var schemaProperty = valuesSchema.at("/properties/%s/properties/%s".formatted(rootValuesAlias, listValue));
 
@@ -174,6 +179,7 @@ class HelmTest {
                 .contains(
                         "imagePullSecrets: {{- toYaml (.Values.operator.imagePullSecrets | default list) | nindent 8 }}")
                 .contains("volumes: {{- toYaml (.Values.operator.volumes | default list) | nindent 8 }}")
+                .contains("resources: {{- toYaml (.Values.operator.resources | default dict) | nindent 12 }}")
                 .contains("volumeMounts: {{- toYaml (.Values.operator.volumeMounts | default list) | nindent 12 }}");
 
         for (var crdName : CRD_NAMES) {
@@ -253,6 +259,13 @@ class HelmTest {
                             assertThat(container.getName()).isEqualTo(kubernetesName);
                             assertThat(container.getImage()).isEqualTo("postgresql-operator:test");
                             assertThat(container.getVolumeMounts()).isEmpty();
+                            var resources = container.getResources();
+                            assertThat(resources.getLimits())
+                                    .containsExactlyInAnyOrderEntriesOf(Map.of("memory", Quantity.parse("512Mi")));
+                            assertThat(resources.getRequests())
+                                    .containsExactlyInAnyOrderEntriesOf(Map.of(
+                                            "cpu", Quantity.parse("50m"),
+                                            "memory", Quantity.parse("300Mi")));
                         });
                     });
 
@@ -284,50 +297,132 @@ class HelmTest {
     @Test
     @DisplayName("When the chart is rendered with volumes, the deployment should mount them")
     void helmTemplate_rendersVolumes() throws IOException {
-        // given
-        var valuesPath = createTempValuesWithVolumes();
+        // given / when
+        var deployment = renderDeploymentWithValues("volumes-render-test", """
+                operator:
+                  image: postgresql-operator:test
+                  imagePullSecrets:
+                    - name: my-registry-secret
+                  volumes:
+                    - name: db-credentials
+                      secret:
+                        secretName: db-credentials-secret
+                    - name: aws-secrets
+                      csi:
+                        driver: secrets-store.csi.k8s.io
+                        readOnly: true
+                        volumeAttributes:
+                          secretProviderClass: db-credentials
+                  volumeMounts:
+                    - name: db-credentials
+                      mountPath: /mnt/secrets
+                      readOnly: true
+                    - name: aws-secrets
+                      mountPath: /mnt/aws
+                      readOnly: true
+                """);
 
-        try {
-            // when
-            var deployment = renderDeployment(
-                    "volumes-render-test",
-                    "--values",
-                    valuesPath.toAbsolutePath().toString());
+        // then
+        // The baseline `kubernetes.yml` must name the Deployment `quarkus.kubernetes.name`.
+        // Dekorate keeps a different name as a second Deployment.
+        assertThat(deployment.getMetadata().getName()).isEqualTo(kubernetesName);
 
-            // then
-            // The baseline `kubernetes.yml` must name the Deployment `quarkus.kubernetes.name`.
-            // Dekorate keeps a different name as a second Deployment.
-            assertThat(deployment.getMetadata().getName()).isEqualTo(kubernetesName);
+        var podSpec = deployment.getSpec().getTemplate().getSpec();
 
-            var podSpec = deployment.getSpec().getTemplate().getSpec();
+        assertThat(podSpec.getVolumes()).extracting(Volume::getName).containsExactly("db-credentials", "aws-secrets");
 
-            assertThat(podSpec.getVolumes())
-                    .extracting(Volume::getName)
-                    .containsExactly("db-credentials", "aws-secrets");
+        // A Secrets Store CSI volume is the case that `adminSecretFileRef` was added for.
+        assertThat(podSpec.getVolumes())
+                .filteredOn(volume -> Objects.equals(volume.getName(), "aws-secrets"))
+                .singleElement()
+                .satisfies(volume -> assertThat(volume.getCsi()).isNotNull().satisfies(csi -> {
+                    assertThat(csi.getDriver()).isEqualTo("secrets-store.csi.k8s.io");
+                    assertThat(csi.getVolumeAttributes()).containsEntry("secretProviderClass", "db-credentials");
+                }));
 
-            // A Secrets Store CSI volume is the case that `adminSecretFileRef` was added for.
-            assertThat(podSpec.getVolumes())
-                    .filteredOn(volume -> Objects.equals(volume.getName(), "aws-secrets"))
-                    .singleElement()
-                    .satisfies(volume -> assertThat(volume.getCsi()).isNotNull().satisfies(csi -> {
-                        assertThat(csi.getDriver()).isEqualTo("secrets-store.csi.k8s.io");
-                        assertThat(csi.getVolumeAttributes()).containsEntry("secretProviderClass", "db-credentials");
-                    }));
+        assertThat(podSpec.getImagePullSecrets())
+                .extracting(LocalObjectReference::getName)
+                .containsExactly("my-registry-secret");
 
-            assertThat(podSpec.getImagePullSecrets())
-                    .extracting(LocalObjectReference::getName)
-                    .containsExactly("my-registry-secret");
+        assertThat(podSpec.getContainers()).singleElement().satisfies(container -> {
+            assertThat(container.getName()).isEqualTo(kubernetesName);
+            assertThat(container.getImage()).isEqualTo("postgresql-operator:test");
+            assertThat(container.getVolumeMounts())
+                    .extracting(VolumeMount::getMountPath)
+                    .containsExactly("/mnt/secrets", "/mnt/aws");
+        });
+    }
 
-            assertThat(podSpec.getContainers()).singleElement().satisfies(container -> {
-                assertThat(container.getName()).isEqualTo(kubernetesName);
-                assertThat(container.getImage()).isEqualTo("postgresql-operator:test");
-                assertThat(container.getVolumeMounts())
-                        .extracting(VolumeMount::getMountPath)
-                        .containsExactly("/mnt/secrets", "/mnt/aws");
-            });
-        } finally {
-            Files.deleteIfExists(valuesPath);
-        }
+    @Test
+    @DisplayName("When the chart is rendered with custom resources, the deployment should include them")
+    void helmTemplate_rendersCustomResources() throws IOException {
+        // given / when: add a CPU limit (not in defaults) and override defaults
+        var deployment = renderDeploymentWithValues("resources-custom-render-test", """
+                operator:
+                  resources:
+                    limits:
+                      cpu: 1
+                      memory: 1Gi
+                    requests:
+                      cpu: 250m
+                """);
+
+        // then
+        assertThat(deployment.getSpec().getTemplate().getSpec().getContainers())
+                .singleElement()
+                .satisfies(container -> {
+                    var resources = container.getResources();
+                    assertThat(resources.getLimits())
+                            .containsExactlyInAnyOrderEntriesOf(Map.of(
+                                    "cpu", Quantity.parse("1"),
+                                    "memory", Quantity.parse("1Gi")));
+                    assertThat(resources.getRequests())
+                            .containsExactlyInAnyOrderEntriesOf(Map.of(
+                                    "cpu", Quantity.parse("250m"),
+                                    "memory", Quantity.parse("300Mi")));
+                });
+    }
+
+    @Test
+    @DisplayName("When limits are set to null, the deployment should omit limits while keeping default requests")
+    void helmTemplate_removesLimitsWhenNull() throws IOException {
+        // given / when
+        var deployment = renderDeploymentWithValues("resources-no-limits-render-test", """
+                operator:
+                  resources:
+                    limits: null
+                """);
+
+        // then
+        assertThat(deployment.getSpec().getTemplate().getSpec().getContainers())
+                .singleElement()
+                .satisfies(container -> {
+                    var resources = container.getResources();
+                    assertThat(resources.getLimits()).isEmpty();
+                    assertThat(resources.getRequests())
+                            .containsExactlyInAnyOrderEntriesOf(Map.of(
+                                    "cpu", Quantity.parse("50m"),
+                                    "memory", Quantity.parse("300Mi")));
+                });
+    }
+
+    @Test
+    @DisplayName("When resources are set to null, the deployment should clear requests and limits")
+    void helmTemplate_clearsResourcesWhenNull() throws IOException {
+        // given / when
+        var deployment = renderDeploymentWithValues("resources-empty-render-test", """
+                operator:
+                  resources: null
+                """);
+
+        // then
+        assertThat(deployment.getSpec().getTemplate().getSpec().getContainers())
+                .singleElement()
+                .satisfies(container -> {
+                    var resources = container.getResources();
+                    assertThat(resources.getLimits()).isEmpty();
+                    assertThat(resources.getRequests()).isEmpty();
+                });
     }
 
     @Test
@@ -482,36 +577,15 @@ class HelmTest {
         return Paths.get("build", "helm", "kubernetes", chartName);
     }
 
-    private static Path createTempValuesWithVolumes() throws IOException {
-        var values = """
-                operator:
-                  image: postgresql-operator:test
-                  imagePullSecrets:
-                    - name: my-registry-secret
-                  volumes:
-                    - name: db-credentials
-                      secret:
-                        secretName: db-credentials-secret
-                    - name: aws-secrets
-                      csi:
-                        driver: secrets-store.csi.k8s.io
-                        readOnly: true
-                        volumeAttributes:
-                          secretProviderClass: db-credentials
-                  volumeMounts:
-                    - name: db-credentials
-                      mountPath: /mnt/secrets
-                      readOnly: true
-                    - name: aws-secrets
-                      mountPath: /mnt/aws
-                      readOnly: true
-                """;
-
-        var path = Files.createTempFile("values-volumes-helm-test-", ".yaml");
-
-        Files.writeString(path, values);
-
-        return path;
+    private Deployment renderDeploymentWithValues(String releaseName, String valuesYaml) throws IOException {
+        var valuesPath = Files.createTempFile("values-helm-test-", ".yaml");
+        try {
+            Files.writeString(valuesPath, valuesYaml);
+            return renderDeployment(
+                    releaseName, "--values", valuesPath.toAbsolutePath().toString());
+        } finally {
+            Files.deleteIfExists(valuesPath);
+        }
     }
 
     private Path createTempKubeConfig() throws IOException {

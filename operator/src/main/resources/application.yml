@@ -94,18 +94,12 @@ quarkus:
       resource-requests-cpu:
         property: resources.requests.cpu
         value: ${quarkus.kubernetes.resources.requests.cpu}
-        paths:
-          - (kind == Deployment).spec.template.spec.containers.(name == ${quarkus.kubernetes.name}).resources.requests.cpu
       resource-requests-memory:
         property: resources.requests.memory
         value: ${quarkus.kubernetes.resources.requests.memory}
-        paths:
-          - (kind == Deployment).spec.template.spec.containers.(name == ${quarkus.kubernetes.name}).resources.requests.memory
       resource-limits-memory:
         property: resources.limits.memory
         value: ${quarkus.kubernetes.resources.limits.memory}
-        paths:
-          - (kind == Deployment).spec.template.spec.containers.(name == ${quarkus.kubernetes.name}).resources.limits.memory
       affinity:
         property: affinity
         value-as-map: {}
@@ -129,11 +123,15 @@ quarkus:
         # The type must be set explicitly for every non-scalar value, because the generated
         # schema otherwise falls back to `string`.
         #
-        # A value that only `src/main/helm/values.yaml` provides has no `quarkus.helm.values` entry,
-        # so its description belongs here.
+        # A value without its own `quarkus.helm.values` entry (from `src/main/helm/values.yaml`
+        # or a parent object populated by leaf entries) puts its description here.
         "affinity":
           name: operator.affinity
           type: object
+        "resources":
+          name: operator.resources
+          type: object
+          description: Compute resource requests and limits for the operator container
         "imagePullSecrets":
           name: operator.imagePullSecrets
           type: array
@@ -168,6 +166,9 @@ quarkus:
       volumes:
         expression: "{{- toYaml (.Values.operator.volumes | default list) | nindent 8 }}"
         path: (kind == Deployment).spec.template.spec.volumes
+      resources:
+        expression: "{{- toYaml (.Values.operator.resources | default dict) | nindent 12 }}"
+        path: (kind == Deployment).spec.template.spec.containers.(name == ${quarkus.kubernetes.name}).resources
       volume-mounts:
         expression: "{{- toYaml (.Values.operator.volumeMounts | default list) | nindent 12 }}"
         path: (kind == Deployment).spec.template.spec.containers.(name == ${quarkus.kubernetes.name}).volumeMounts
