@@ -252,13 +252,13 @@ make init
 ../gradlew --console=colored :operator:quarkusBuild
 ```
 
-Enable the Git pre-commit hook, which runs the linters and compiles the Java sources before each commit:
+Enable the Git pre-commit hook, which runs `make lint` before each commit:
 
 ```bash
 git config core.hooksPath .githooks
 ```
 
-Run `make lint` to run the linters by hand, and `make lint-fix` to fix the Markdown problems that rumdl can fix.
+Run `make lint` to run `rumdl` and compile the Java sources (including Error Prone and NullAway checks), and `make lint-fix` to fix the Markdown problems that `rumdl` can fix.
 
 ### Development
 

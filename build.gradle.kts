@@ -21,6 +21,8 @@ scmVersion {
     }
     releaseBranchNames = setOf("main")
     releaseOnlyOnReleaseBranches = true
+    // CI workflows check out full history (fetch-depth: 0), so skip Axion's unconditional JGit fetch --unshallow
+    unshallowRepoOnCI = false
     versionCreator("simple")
 }
 

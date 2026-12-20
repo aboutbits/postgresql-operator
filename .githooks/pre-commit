@@ -4,4 +4,3 @@ set -e
 set -o pipefail
 
 make lint
-./gradlew --console=colored compileJava compileTestJava

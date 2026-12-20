@@ -37,6 +37,7 @@ test-pg15:
 
 lint:
 	rumdl check .
+	./gradlew --console=colored --continue compileJava compileTestJava
 
 lint-fix:
 	rumdl check --fix .
