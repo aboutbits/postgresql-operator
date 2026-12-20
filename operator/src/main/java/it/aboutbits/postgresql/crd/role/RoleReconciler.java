@@ -9,6 +9,7 @@ import io.fabric8.kubernetes.client.KubernetesClient;
 import io.javaoperatorsdk.operator.api.config.informer.InformerEventSourceConfiguration;
 import io.javaoperatorsdk.operator.api.reconciler.Cleaner;
 import io.javaoperatorsdk.operator.api.reconciler.Context;
+import io.javaoperatorsdk.operator.api.reconciler.ControllerConfiguration;
 import io.javaoperatorsdk.operator.api.reconciler.DeleteControl;
 import io.javaoperatorsdk.operator.api.reconciler.EventSourceContext;
 import io.javaoperatorsdk.operator.api.reconciler.Reconciler;
@@ -37,12 +38,14 @@ import org.jspecify.annotations.NullMarked;
 import org.jspecify.annotations.Nullable;
 
 @Slf4j
+@ControllerConfiguration(name = "postgresqlrolereconciler")
 @AdditionalRBACRules({
     @RBACRule(
             apiGroups = {""},
             resources = {"secrets"},
-            // `create` for the password fingerprint key Secret is granted by a namespaced Role in the operator
-            // namespace, see `quarkus.kubernetes.rbac` in application.yml. It does not belong in this ClusterRole.
+            // `get` and `create` for the password fingerprint key Secret in the operator namespace are granted by
+            // a namespaced Role, see `quarkus.kubernetes.rbac` in application.yml. `create` does not belong in this
+            // ClusterRole.
             verbs = {"get", "list", "watch"})
 })
 @RequiredArgsConstructor

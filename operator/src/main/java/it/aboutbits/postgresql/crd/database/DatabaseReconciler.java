@@ -3,6 +3,7 @@ package it.aboutbits.postgresql.crd.database;
 import io.fabric8.kubernetes.client.KubernetesClient;
 import io.javaoperatorsdk.operator.api.reconciler.Cleaner;
 import io.javaoperatorsdk.operator.api.reconciler.Context;
+import io.javaoperatorsdk.operator.api.reconciler.ControllerConfiguration;
 import io.javaoperatorsdk.operator.api.reconciler.DeleteControl;
 import io.javaoperatorsdk.operator.api.reconciler.Reconciler;
 import io.javaoperatorsdk.operator.api.reconciler.UpdateControl;
@@ -19,6 +20,7 @@ import org.jooq.DSLContext;
 import org.jspecify.annotations.NullMarked;
 
 @Slf4j
+@ControllerConfiguration(name = "postgresqldatabasereconciler")
 @RequiredArgsConstructor
 @NullMarked
 public class DatabaseReconciler extends BaseReconciler<Database, CRStatus>

@@ -11,6 +11,7 @@ import static it.aboutbits.postgresql.core.SQLUtil.hasSqlState;
 import io.fabric8.kubernetes.client.KubernetesClient;
 import io.javaoperatorsdk.operator.api.reconciler.Cleaner;
 import io.javaoperatorsdk.operator.api.reconciler.Context;
+import io.javaoperatorsdk.operator.api.reconciler.ControllerConfiguration;
 import io.javaoperatorsdk.operator.api.reconciler.DeleteControl;
 import io.javaoperatorsdk.operator.api.reconciler.Reconciler;
 import io.javaoperatorsdk.operator.api.reconciler.UpdateControl;
@@ -30,6 +31,7 @@ import org.jspecify.annotations.NullMarked;
 import org.jspecify.annotations.Nullable;
 
 @Slf4j
+@ControllerConfiguration(name = "postgresqlextensionreconciler")
 @RequiredArgsConstructor
 @NullMarked
 public class ExtensionReconciler extends BaseReconciler<Extension, ExtensionStatus>
