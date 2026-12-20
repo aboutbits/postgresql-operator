@@ -21,7 +21,7 @@ ij_java_packages_to_use_import_on_demand =
 ij_java_layout_static_imports_separately = true
 ij_java_imports_layout = $*,|,*
 
-[{*.yml,*.yaml}]
+[{*.yml,*.yaml,*.json}]
 indent_size = 2
 
 [*.md]

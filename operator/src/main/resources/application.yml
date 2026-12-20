@@ -107,7 +107,6 @@ quarkus:
         value: ${quarkus.kubernetes.resources.limits.memory}
       affinity:
         property: affinity
-        value-as-map: {}
         paths:
           - (kind == Deployment).spec.template.spec.affinity
         description: Kubernetes affinity configuration for Pod scheduling
@@ -134,9 +133,15 @@ quarkus:
         #
         # A value without its own `quarkus.helm.values` entry (from `src/main/helm/values.yaml`
         # or a parent object populated by leaf entries) puts its description here.
+        # (`operator.nodeSelector` is defined in `src/main/helm/values.schema.json` with `anyOf`
+        # so `null` overrides pass schema validation despite `nodeSelector` having no default in `values.yaml`.)
         "affinity":
           name: operator.affinity
           type: object
+        "tolerations":
+          name: operator.tolerations
+          type: array
+          description: Tolerations for Pod scheduling
         "resources":
           name: operator.resources
           type: object
@@ -169,6 +174,12 @@ quarkus:
       affinity:
         expression: "{{- toYaml (.Values.operator.affinity | default dict) | nindent 8 }}"
         path: (kind == Deployment).spec.template.spec.affinity
+      node-selector:
+        expression: "{{- toYaml (.Values.operator.nodeSelector | default dict) | nindent 8 }}"
+        path: (kind == Deployment).spec.template.spec.nodeSelector
+      tolerations:
+        expression: "{{- toYaml (.Values.operator.tolerations | default list) | nindent 8 }}"
+        path: (kind == Deployment).spec.template.spec.tolerations
       image-pull-secrets:
         expression: "{{- toYaml (.Values.operator.imagePullSecrets | default list) | nindent 8 }}"
         path: (kind == Deployment).spec.template.spec.imagePullSecrets
