@@ -10,7 +10,7 @@ jooq = "3.21.10"
 jSpecify = "1.0.1"
 lombok = "1.18.48"
 # The enforced Quarkus BOM forces postgresql and scram-client on the runtime classpath, keep both in line with it
-postgresql = "42.7.14"
+postgresql = "42.7.15"
 scram-client = "3.3"
 
 ## Testing ##
@@ -70,7 +70,7 @@ postgresql = { group = "org.postgresql", name = "postgresql", version.ref = "pos
 # https://docs.quarkiverse.io/quarkus-helm/dev/
 # https://github.com/quarkiverse/quarkus-helm
 # https://mvnrepository.com/artifact/io.quarkiverse.helm/quarkus-helm
-# The version comes from the Quarkus Operator SDK BOM
+# The version comes from the Quarkus Operator SDK BOM of the Quarkus platform
 quarkiverse-helm = { group = "io.quarkiverse.helm", name = "quarkus-helm" }
 
 # SCRAM - Salted Challenge Response Authentication Mechanism #

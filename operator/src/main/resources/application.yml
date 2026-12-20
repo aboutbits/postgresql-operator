@@ -90,11 +90,6 @@ quarkus:
         value: IfNotPresent
         paths:
           - (kind == Deployment).spec.template.spec.containers.(name == ${quarkus.kubernetes.name}).imagePullPolicy
-      image-pull-secrets:
-        property: imagePullSecrets
-        paths:
-          - (kind == Deployment).spec.template.spec.imagePullSecrets
-        expression: "{{- toYaml (.Values.app.imagePullSecrets | default list) | nindent 8 }}"
       resource-requests-cpu:
         property: resources.requests.cpu
         value: ${quarkus.kubernetes.resources.requests.cpu}
@@ -116,16 +111,6 @@ quarkus:
         paths:
           - (kind == Deployment).spec.template.spec.affinity
         description: Kubernetes affinity configuration for Pod scheduling
-      volumes:
-        property: volumes
-        paths:
-          - (kind == Deployment).spec.template.spec.volumes
-        expression: "{{- toYaml (.Values.app.volumes | default list) | nindent 8 }}"
-      volume-mounts:
-        property: volumeMounts
-        paths:
-          - (kind == Deployment).spec.template.spec.containers.(name == ${quarkus.kubernetes.name}).volumeMounts
-        expression: "{{- toYaml (.Values.app.volumeMounts | default list) | nindent 12 }}"
       console-color:
         property: envs.QUARKUS_CONSOLE_COLOR
         value-as-bool: ${quarkus.console.color}
@@ -143,8 +128,8 @@ quarkus:
         # The type must be set explicitly for every non-scalar value, because the generated
         # schema otherwise falls back to `string`.
         #
-        # A value that `src/main/helm/values.yaml` provides also loses the `description` of its
-        # `quarkus.helm.values` entry, so the description belongs here instead.
+        # A value that only `src/main/helm/values.yaml` provides has no `quarkus.helm.values` entry,
+        # so its description belongs here.
         "affinity":
           name: app.affinity
           type: object
@@ -176,6 +161,15 @@ quarkus:
       affinity:
         expression: "{{- toYaml (.Values.app.affinity | default dict) | nindent 8 }}"
         path: (kind == Deployment).spec.template.spec.affinity
+      image-pull-secrets:
+        expression: "{{- toYaml (.Values.app.imagePullSecrets | default list) | nindent 8 }}"
+        path: (kind == Deployment).spec.template.spec.imagePullSecrets
+      volumes:
+        expression: "{{- toYaml (.Values.app.volumes | default list) | nindent 8 }}"
+        path: (kind == Deployment).spec.template.spec.volumes
+      volume-mounts:
+        expression: "{{- toYaml (.Values.app.volumeMounts | default list) | nindent 12 }}"
+        path: (kind == Deployment).spec.template.spec.containers.(name == ${quarkus.kubernetes.name}).volumeMounts
   kubernetes:
     name: postgresql-operator
     version: ${quarkus.application.version}
