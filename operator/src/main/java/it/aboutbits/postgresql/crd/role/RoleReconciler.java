@@ -262,7 +262,7 @@ public class RoleReconciler extends BaseReconciler<Role, RoleStatus> implements 
 
         // 3. Create the Event Source
         // This will watch for Secret changes and run the mapper
-        var secretEventSource = new InformerEventSource<>(eventSourceConfig, context);
+        var secretEventSource = new InformerEventSource<Secret, Role>(eventSourceConfig);
 
         return List.of(secretEventSource);
     }

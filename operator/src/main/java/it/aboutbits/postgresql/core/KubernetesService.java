@@ -1,7 +1,6 @@
 package it.aboutbits.postgresql.core;
 
 import com.fasterxml.jackson.annotation.JsonIgnoreProperties;
-import com.fasterxml.jackson.databind.ObjectMapper;
 import io.fabric8.kubernetes.client.KubernetesClient;
 import it.aboutbits.postgresql.crd.clusterconnection.ClusterConnection;
 import jakarta.inject.Singleton;
@@ -14,6 +13,8 @@ import java.util.Base64;
 import lombok.RequiredArgsConstructor;
 import org.jspecify.annotations.NullMarked;
 import org.jspecify.annotations.Nullable;
+import tools.jackson.core.JacksonException;
+import tools.jackson.databind.json.JsonMapper;
 
 @Singleton
 @RequiredArgsConstructor
@@ -23,7 +24,7 @@ public final class KubernetesService {
     public static final String SECRET_DATA_BASIC_AUTH_USERNAME_KEY = "username";
     public static final String SECRET_DATA_BASIC_AUTH_PASSWORD_KEY = "password";
 
-    private final ObjectMapper objectMapper;
+    private final JsonMapper jsonMapper;
 
     public Credentials getAdminCredentials(KubernetesClient kubernetesClient, ClusterConnection clusterConnection) {
         var spec = clusterConnection.getSpec();
@@ -51,7 +52,7 @@ public final class KubernetesService {
         var path = Path.of(fileRef.getPath());
 
         try (var in = Files.newInputStream(path)) {
-            var file = objectMapper.readValue(in, FileCredentials.class);
+            var file = jsonMapper.readValue(in, FileCredentials.class);
             if (file.username() == null) {
                 throw new IllegalStateException(
                         "Credentials file is missing required field 'username' [path=%s]".formatted(path));
@@ -64,7 +65,7 @@ public final class KubernetesService {
             return new Credentials(file.username(), file.password());
         } catch (NoSuchFileException e) {
             throw new IllegalStateException("Credentials file not found [path=%s]".formatted(path), e);
-        } catch (IOException e) {
+        } catch (IOException | JacksonException e) {
             throw new IllegalStateException("Failed to read the credentials file [path=%s]".formatted(path), e);
         }
     }

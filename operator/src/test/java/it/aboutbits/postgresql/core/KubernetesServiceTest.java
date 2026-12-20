@@ -3,7 +3,6 @@ package it.aboutbits.postgresql.core;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
 import io.fabric8.kubernetes.api.model.ObjectMeta;
 import io.fabric8.kubernetes.api.model.Secret;
 import io.fabric8.kubernetes.api.model.SecretBuilder;
@@ -26,6 +25,7 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
+import tools.jackson.databind.json.JsonMapper;
 
 @EnableKubernetesMockClient(crud = true)
 @NullMarked
@@ -36,7 +36,8 @@ class KubernetesServiceTest {
     @TempDir
     Path tempDir;
 
-    private final KubernetesService service = new KubernetesService(new ObjectMapper());
+    private final KubernetesService service =
+            new KubernetesService(JsonMapper.builder().build());
 
     @BeforeEach
     void clearSecrets() {

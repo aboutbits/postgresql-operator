@@ -58,6 +58,9 @@ gradle-app.setting
 # Plugin directory
 /.quarkus/cli/plugins/
 
+# TLS Certificates
+.certs/
+
 # Quinoa
 .quinoa/
 
