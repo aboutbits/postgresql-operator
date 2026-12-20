@@ -42,10 +42,12 @@ public class ExtensionSpec {
     private String name = "";
 
     /// The schema that contains the objects of the extension. The schema must exist.
-    /// If set, the Operator creates the extension in this schema, and moves it to this schema when it is in a different one.
+    /// If set, the Operator creates the extension in this schema, and moves it to this schema when it is in a
+    /// different one.
     /// A move works only for an extension that is relocatable.
-    /// If not set, PostgreSQL uses the schema of the extension's control file, or else the first schema in the search path,
-    /// and the Operator does not change the schema later. If removed later, the extension keeps its current schema.
+    /// If not set, PostgreSQL uses the schema of the extension's control file, or else the first schema in the
+    /// search path, and the Operator does not change the schema later. If removed later, the extension keeps its
+    /// current schema.
     @io.fabric8.generator.annotation.Nullable
     @JsonInclude(JsonInclude.Include.NON_NULL)
     @ValidationRule(
@@ -56,7 +58,8 @@ public class ExtensionSpec {
 
     /// If set, the Operator creates the extension in this version, and updates it to this version when the installed
     /// version differs.
-    /// If not set, PostgreSQL uses the default version of the server, and the Operator does not change the version later.
+    /// If not set, PostgreSQL uses the default version of the server, and the Operator does not change the version
+    /// later.
     /// If removed later, the extension keeps its installed version.
     @io.fabric8.generator.annotation.Nullable
     @JsonInclude(JsonInclude.Include.NON_NULL)

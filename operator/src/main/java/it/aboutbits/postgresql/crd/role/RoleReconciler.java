@@ -42,8 +42,8 @@ import static it.aboutbits.postgresql.core.SQLUtil.hasSqlState;
         @RBACRule(
                 apiGroups = {""},
                 resources = {"secrets"},
-                // `create` for the password fingerprint key Secret is granted by a namespaced Role in the operator namespace,
-                // see `quarkus.kubernetes.rbac` in application.yml. It does not belong in this ClusterRole.
+                // `create` for the password fingerprint key Secret is granted by a namespaced Role in the operator
+                // namespace, see `quarkus.kubernetes.rbac` in application.yml. It does not belong in this ClusterRole.
                 verbs = {"get", "list", "watch"}
         )
 })
@@ -268,8 +268,8 @@ public class RoleReconciler
                 .rescheduleAfter(Duration.ofSeconds(60));
     }
 
-    /// Logs the failed delete with its stack trace, writes the error to the status, and keeps the finalizer, so that the
-    /// delete is tried again after 60 seconds.
+    /// Logs the failed delete with its stack trace, writes the error to the status, and keeps the finalizer, so that
+    /// the delete is tried again after 60 seconds.
     private static DeleteControl deletionFailed(
             Role resource,
             RoleStatus status,

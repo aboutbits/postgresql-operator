@@ -105,7 +105,8 @@ public enum GrantObjectType {
     /// The privileges that PostgreSQL gives `PUBLIC` on an object of this objectType without an explicit ACL, as
     /// `acldefault` gives them.
     ///
-    /// [PostgreSQL: Documentation: Summary of Access Privileges](https://www.postgresql.org/docs/18/ddl-priv.html#PRIVILEGES-SUMMARY-TABLE)
+    /// [PostgreSQL: Documentation: Summary of Access
+    /// Privileges](https://www.postgresql.org/docs/18/ddl-priv.html#PRIVILEGES-SUMMARY-TABLE)
     public Set<Privilege> builtInPublicPrivileges() {
         return switch (this) {
             case DATABASE -> Set.of(CONNECT, TEMPORARY);

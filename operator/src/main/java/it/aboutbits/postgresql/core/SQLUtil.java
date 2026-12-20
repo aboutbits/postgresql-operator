@@ -121,13 +121,15 @@ public final class SQLUtil {
     /// The ACL of an object for the grantee `role`.
     ///
     /// An object without an explicit ACL (`NULL`) has the built-in default ACL of PostgreSQL.
-    /// For `PUBLIC`, the built-in default ACL has privileges, for example `EXECUTE` on routines and `USAGE` on types.
+    /// For `PUBLIC`, the built-in default ACL has privileges, for example `EXECUTE` on routines and `USAGE` on
+    /// types.
     /// Thus for `PUBLIC` the ACL is `coalesce(acl, acldefault(objectTypeChar, owner))`.
     /// For all other roles the ACL stays as it is: an object without an explicit ACL gives no entries,
     /// so the built-in privileges of its owner stay invisible.
     ///
     /// @param objectTypeChar the object type for `acldefault`, see
-    ///                       [PostgreSQL: Documentation: System Information Functions](https://www.postgresql.org/docs/current/functions-info.html#FUNCTIONS-ACLITEM-FN-TABLE)
+    ///   [PostgreSQL: Documentation: System Information
+    ///   Functions](https://www.postgresql.org/docs/current/functions-info.html#FUNCTIONS-ACLITEM-FN-TABLE)
     public static Field<String[]> aclOfGrantee(
             Field<String[]> acl,
             String objectTypeChar,

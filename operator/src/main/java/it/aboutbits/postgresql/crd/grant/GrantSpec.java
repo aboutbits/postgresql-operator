@@ -92,11 +92,14 @@ public class GrantSpec {
     /// - `calc(integer, text)` identifies one overload.
     ///   List only the input arguments (`IN`, `INOUT` and `VARIADIC`); a procedure `p(OUT x integer)` is `p()`.
     ///   PostgreSQL resolves the argument types, so `calc(int4, text)` is the same.
-    ///   The argument types follow the rules of SQL: an unquoted type name is folded to lower case, so write `calc("MyType")` for a mixed-case type.
-    ///   An argument type without a schema is looked up in the search path of the ClusterConnection user: by default `pg_catalog`,
-    ///   a schema with the name of that user, and `public`. Any other type needs its schema, also a type in the schema of the Grant,
-    ///   for example `calc(my_schema.my_type)`. A type with its schema, such as `calc(public.my_type)`, always identifies the intended type.
-    /// - `calc` identifies the one routine with this name. If the name is overloaded, the Grant fails and lists the overloads.
+    ///   The argument types follow the rules of SQL: an unquoted type name is folded to lower case, so write
+    ///   `calc("MyType")` for a mixed-case type.
+    ///   An argument type without a schema is looked up in the search path of the ClusterConnection user:
+    ///   by default `pg_catalog`, a schema with the name of that user, and `public`. Any other type needs its
+    ///   schema, also a type in the schema of the Grant, for example `calc(my_schema.my_type)`. A type with its
+    ///   schema, such as `calc(public.my_type)`, always identifies the intended type.
+    /// - `calc` identifies the one routine with this name. If the name is overloaded, the Grant fails and lists the
+    ///   overloads.
     @io.fabric8.generator.annotation.Nullable
     @JsonInclude(JsonInclude.Include.NON_NULL)
     private @Nullable List<String> objects = null;

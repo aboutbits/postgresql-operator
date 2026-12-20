@@ -104,7 +104,8 @@ public enum DefaultPrivilegeObjectType {
     /// The global default privileges that PostgreSQL gives `PUBLIC` on new objects of this objectType without a global
     /// entry, as `acldefault` gives them.
     ///
-    /// [PostgreSQL: Documentation: Summary of Access Privileges](https://www.postgresql.org/docs/18/ddl-priv.html#PRIVILEGES-SUMMARY-TABLE)
+    /// [PostgreSQL: Documentation: Summary of Access
+    /// Privileges](https://www.postgresql.org/docs/18/ddl-priv.html#PRIVILEGES-SUMMARY-TABLE)
     public Set<Privilege> builtInPublicPrivileges() {
         return switch (this) {
             case ROUTINE -> Set.of(EXECUTE);

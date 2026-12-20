@@ -3676,8 +3676,8 @@ class GrantReconcilerTest {
                 // has_function_privilege shows only that grant
                 execute(clusterConnectionDb, databaseName, "alter function {0}.own() owner to {1}", schemaQuoted, quotedName(NON_OWNER_ADMIN_ROLE));
                 execute(clusterConnectionDb, databaseName, "revoke execute on function {0}.own() from public", schemaQuoted);
-                // The superuser owns other(); two roles other than the owner grant EXECUTE on it, so the message must name
-                // both real grantors. The admin holds EXECUTE on other() only through PUBLIC.
+                // The superuser owns other(); two roles other than the owner grant EXECUTE on it, so the message
+                // must name both real grantors. The admin holds EXECUTE on other() only through PUBLIC.
                 execute(clusterConnectionDb, databaseName, "create function {0}.other() returns integer language sql as 'select 1'", schemaQuoted);
                 for (var grantorRole : List.of(GRANTOR_ROLE, SECOND_GRANTOR_ROLE)) {
                     execute(clusterConnectionDb, databaseName, "grant usage on schema {0} to {1}", schemaQuoted, quotedName(grantorRole));
@@ -3831,8 +3831,8 @@ class GrantReconcilerTest {
             execute(clusterConnectionDb, databaseName, "create function {0}.calc() returns integer language sql as 'select 1'", schemaQuoted);
 
             try {
-                // The admin owns own(), so PostgreSQL applies the bulk grant on it; without the built-in EXECUTE of PUBLIC,
-                // has_function_privilege shows only that grant
+                // The admin owns own(), so PostgreSQL applies the bulk grant on it; without the built-in EXECUTE of
+                // PUBLIC, has_function_privilege shows only that grant
                 execute(clusterConnectionDb, databaseName, "create function {0}.own() returns integer language sql as 'select 1'", schemaQuoted);
                 execute(clusterConnectionDb, databaseName, "alter function {0}.own() owner to {1}", schemaQuoted, quotedName(NON_OWNER_ADMIN_ROLE));
                 execute(clusterConnectionDb, databaseName, "revoke execute on function {0}.own() from public", schemaQuoted);
@@ -4026,8 +4026,8 @@ class GrantReconcilerTest {
 
             // The delete of this Grant never finishes, so the finally removes the finalizer, also when an assertion fails
             try {
-                // The superuser owns the table; the admin holds SELECT without the grant option, so PostgreSQL only warns
-                // on its grant of INSERT and on its revoke of SELECT
+                // The superuser owns the table; the admin holds SELECT without the grant option, so PostgreSQL only
+                // warns on its grant of INSERT and on its revoke of SELECT
                 createTable(clusterConnectionDb, databaseName, schemaName, "test_table");
                 execute(clusterConnectionDb, databaseName, "grant select on {0} to {1}", quotedName(schemaName, "test_table"), quotedName(NON_OWNER_ADMIN_ROLE));
                 execute(clusterConnectionDb, databaseName, "grant usage on schema {0} to {1}", schemaQuoted, quotedName(GRANTOR_ROLE));
@@ -4130,8 +4130,8 @@ class GrantReconcilerTest {
 
             // The delete of this Grant never finishes, so the finally removes the finalizer, also when an assertion fails
             try {
-                // The superuser owns the table and is the admin, so its revoke of SELECT removes only the grant of the owner;
-                // the grant of the grantor role stays
+                // The superuser owns the table and is the admin, so its revoke of SELECT removes only the grant of
+                // the owner; the grant of the grantor role stays
                 createTable(clusterConnectionDb, databaseName, schemaName, "test_table");
                 execute(clusterConnectionDb, databaseName, "grant select on {0} to {1}", quotedName(schemaName, "test_table"), quotedName(roleName));
                 execute(clusterConnectionDb, databaseName, "grant usage on schema {0} to {1}", schemaQuoted, quotedName(GRANTOR_ROLE));
@@ -4953,8 +4953,8 @@ class GrantReconcilerTest {
         }
     }
 
-    /// Creates the role with the exact name and a role with the same name in lower case, so that a lookup that folds the
-    /// name finds the wrong role instead of failing.
+    /// Creates the role with the exact name and a role with the same name in lower case, so that a lookup that folds
+    /// the name finds the wrong role instead of failing.
     private void createRoleAndLowerCaseTwin(
             ClusterConnection clusterConnection,
             String databaseName,

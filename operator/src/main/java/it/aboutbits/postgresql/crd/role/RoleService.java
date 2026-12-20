@@ -80,8 +80,8 @@ public final class RoleService {
     /// Alter the role so that it matches the spec.
     ///
     /// The statement names only the options that differ from the current state.
-    /// PostgreSQL rejects `SUPERUSER`, `REPLICATION`, and `BYPASSRLS` (and their `NO` variants) from a non-superuser even
-    /// when the value does not change, so a full statement would fail on managed services.
+    /// PostgreSQL rejects `SUPERUSER`, `REPLICATION`, and `BYPASSRLS` (and their `NO` variants) from a
+    /// non-superuser even when the value does not change, so a full statement would fail on managed services.
     ///
     /// @param currentFlags    the flags as read with [#fetchCurrentFlags]
     /// @param currentCanLogin whether the role currently has `LOGIN`

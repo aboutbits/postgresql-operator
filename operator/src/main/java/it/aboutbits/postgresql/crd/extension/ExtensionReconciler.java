@@ -261,8 +261,8 @@ public class ExtensionReconciler
     }
 
     /// Whether PostgreSQL refused the statement for a cause that the user must fix: a missing privilege, a statement
-    /// that the extension does not support here (such as an update that TimescaleDB allows only as the first statement
-    /// of a session), no schema to create in, or an object of the same name in the target schema.
+    /// that the extension does not support here (such as an update that TimescaleDB allows only as the first
+    /// statement of a session), no schema to create in, or an object of the same name in the target schema.
     private static boolean isUserError(RuntimeException e) {
         return hasSqlState(e, SQL_STATE_INSUFFICIENT_PRIVILEGE)
                 || hasSqlState(e, SQL_STATE_FEATURE_NOT_SUPPORTED)
@@ -277,7 +277,8 @@ public class ExtensionReconciler
     }
 
     /// Creates or changes the extension, and returns it as it is at the end of the transaction. Before any DDL, the
-    /// status gets the state that the first reads found, so that an error does not show the state of an earlier pass.
+    /// status gets the state that the first reads found, so that an error does not show the state of an earlier
+    /// pass.
     private InstalledExtension reconcileInTransaction(
             DSLContext tx,
             Extension resource,

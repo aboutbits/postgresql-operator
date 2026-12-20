@@ -277,8 +277,8 @@ public class GrantReconciler
 
     /// The privileges that the operator revokes on its own initiative: on an object that the spec does not list, and
     /// on delete. For `public`, these are the current privileges without the built-in privileges of `PUBLIC` and
-    /// without its initial privileges on the object, which the operator never revokes on its own. On a listed object,
-    /// the operator sets exactly the listed privileges.
+    /// without its initial privileges on the object, which the operator never revokes on its own. On a listed
+    /// object, the operator sets exactly the listed privileges.
     private static Set<Privilege> revocablePrivileges(
             GrantSpec spec,
             Set<Privilege> currentPrivileges,
@@ -348,8 +348,9 @@ public class GrantReconciler
     }
 
     /// PostgreSQL grants and revokes a privilege only as its grantor. An admin that is neither the owner, a superuser,
-    /// nor inherits the privileges of a role that holds the privilege with the grant option, such as the owner, acts
-    /// as itself, and when it holds the privilege without the grant option, PostgreSQL changes nothing and only warns.
+    /// nor inherits the privileges of a role that holds the privilege with the grant option, such as the owner,
+    /// acts as itself, and when it holds the privilege without the grant option, PostgreSQL changes nothing and
+    /// only warns.
     /// A privilege that another role granted stays after a revoke.
     ///
     /// @param grantedPrivileges the privileges per object that the grant statements asked PostgreSQL to give

@@ -61,8 +61,10 @@ public class GrantService {
     /// The first OID of the objects that a user creates. The built-in objects of PostgreSQL have lower OIDs.
     private static final long FIRST_NORMAL_OBJECT_ID = 16384L;
 
-    /// The key of a routine: its schema-qualified name and its argument types, for example `my_schema.calc(integer, text)`.
-    /// PostgreSQL quotes the names and the types as necessary, so the key is also valid SQL to identify the routine.
+    /// The key of a routine: its schema-qualified name and its argument types, for example
+    /// `my_schema.calc(integer, text)`.
+    /// PostgreSQL quotes the names and the types as necessary, so the key is also valid SQL to identify the
+    /// routine.
     /// Two overloads of a routine always have two different keys.
     private static final Field<String> ROUTINE_KEY = field(
             // language=SQL
@@ -128,8 +130,9 @@ public class GrantService {
         ));
     }
 
-    /// Determines all existing privileges for the specified `role`, when applicable `schema`, and the given `objectType`.
-    /// The privileges of the role on the objects that it owns are left out, as a Grant does not manage them.
+    /// Determines all existing privileges for the specified `role`, when applicable `schema`, and the given
+    /// `objectType`. The privileges of the role on the objects that it owns are left out, as a Grant does not
+    /// manage them.
     ///
     /// @param tx   The [DSLContext] for database operations.
     /// @param spec The [GrantSpec] containing the specification details.
@@ -150,7 +153,8 @@ public class GrantService {
     /// The roles that granted the current privileges of the `role`, per object and privilege.
     /// PostgreSQL revokes a privilege only as the role that granted it.
     ///
-    /// @return a map with the same keys as [#determineCurrentObjectPrivileges], and per privilege the names of its grantors
+    /// @return a map with the same keys as [#determineCurrentObjectPrivileges], and per privilege the names of its
+    ///         grantors
     public Map<String, Map<Privilege, Set<String>>> determineCurrentObjectPrivilegeGrantors(
             DSLContext tx,
             GrantSpec spec
@@ -166,8 +170,9 @@ public class GrantService {
                 ));
     }
 
-    /// The initial privileges of `PUBLIC` on the objects of the `objectType` in the scope of the spec, as `pg_init_privs`
-    /// records them, for example `USAGE` on the schema `public`. Databases have no initial privileges.
+    /// The initial privileges of `PUBLIC` on the objects of the `objectType` in the scope of the spec, as
+    /// `pg_init_privs` records them, for example `USAGE` on the schema `public`. Databases have no initial
+    /// privileges.
     ///
     /// @return a map with the same keys as [#determineCurrentObjectPrivileges]
     public Map<String, Set<Privilege>> determineInitialPublicPrivileges(
@@ -728,8 +733,8 @@ public class GrantService {
     ///   PostgreSQL resolves the argument types, so `calc(int4)` and `calc(integer)` identify the same routine.
     ///   The entry text is a bind value, never a part of the SQL statement.
     /// - An entry without an argument list, for example `calc`, matches all routines with that name.
-    ///   If the name is overloaded, the entry matches more than one routine, and the entry must have an argument list,
-    ///   for example `calc(integer)`.
+    ///   If the name is overloaded, the entry matches more than one routine, and the entry must have an argument
+    ///   list, for example `calc(integer)`.
     ///
     /// @param tx   the [DSLContext] used to execute database operations
     /// @param spec the [GrantSpec]
@@ -833,7 +838,8 @@ public class GrantService {
 
     /// All routines in the schema of the spec, with the ownership of the role.
     ///
-    /// @return a map with the keys of the routines (see [#ROUTINE_KEY]) as keys and the ownership of the role as values
+    /// @return a map with the keys of the routines (see [#ROUTINE_KEY]) as keys and the ownership of the role as
+    ///         values
     private static Map<String, Boolean> determineRoutineOwnership(
             DSLContext tx,
             GrantSpec spec

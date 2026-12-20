@@ -121,8 +121,8 @@ public class DefaultPrivilegeSpec {
     /// - `usage`
     /// - `maintain`
     ///
-    /// An empty list means that the role has no default privileges in the scope of this DefaultPrivilege (its schema,
-    /// or global without a schema), so the Operator revokes all of them there.
+    /// An empty list means that the role has no default privileges in the scope of this DefaultPrivilege
+    /// (its schema, or global without a schema), so the Operator revokes all of them there.
     /// With a schema, the global and built-in default privileges still apply.
     @Required
     @JsonFormat(with = JsonFormat.Feature.ACCEPT_CASE_INSENSITIVE_VALUES)

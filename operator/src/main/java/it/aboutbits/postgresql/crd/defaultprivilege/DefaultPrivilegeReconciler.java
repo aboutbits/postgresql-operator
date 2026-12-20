@@ -335,8 +335,8 @@ public class DefaultPrivilegeReconciler
     }
 
     /// The default privileges that the delete revokes. For a global [DefaultPrivilege] for `public`, these are the
-    /// current default privileges without the built-in ones of `PUBLIC`, which the delete never revokes. An entry of a
-    /// schema has no built-in default privileges, so its delete revokes all of them.
+    /// current default privileges without the built-in ones of `PUBLIC`, which the delete never revokes. An entry
+    /// of a schema has no built-in default privileges, so its delete revokes all of them.
     private static Set<Privilege> revocableDefaultPrivileges(
             DefaultPrivilegeSpec spec,
             Set<Privilege> currentPrivileges

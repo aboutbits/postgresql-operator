@@ -34,7 +34,8 @@ public class PostgreSQLContextFactory {
 
     /// Create a DSLContext with a JDBC connection to the specified database.
     ///
-    /// @throws DatabaseDoesNotExistException when PostgreSQL refuses the connection because the database does not exist
+    /// @throws DatabaseDoesNotExistException when PostgreSQL refuses the connection because the database does
+    ///                                       not exist
     public CloseableDSLContext getDSLContext(
             ClusterConnection clusterConnection,
             String database

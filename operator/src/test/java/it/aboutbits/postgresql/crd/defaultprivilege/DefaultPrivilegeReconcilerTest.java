@@ -977,8 +977,8 @@ class DefaultPrivilegeReconcilerTest {
 
                 assertThat(publicHasExecute(clusterConnectionDb, databaseName, "\"test_owner_schema\".created_after_delete()")).isFalse();
             } finally {
-                // cleanup: delete the DefaultPrivilege, drop the schema and restore the built-in default privilege, else
-                // PostgreSQL cannot drop the owner role
+                // cleanup: delete the DefaultPrivilege, drop the schema and restore the built-in default privilege,
+                // else PostgreSQL cannot drop the owner role
                 defaultPrivileges
                         .withTimeout(5, TimeUnit.SECONDS)
                         .delete();
@@ -1066,8 +1066,8 @@ class DefaultPrivilegeReconcilerTest {
 
                 assertThat(publicHasTypeUsage(clusterConnectionDb, databaseName, "\"test_owner_schema\".created_after_delete")).isTrue();
             } finally {
-                // cleanup: delete the DefaultPrivilege, drop the schema and restore the built-in default privilege, else
-                // PostgreSQL cannot drop the owner role
+                // cleanup: delete the DefaultPrivilege, drop the schema and restore the built-in default privilege,
+                // else PostgreSQL cannot drop the owner role
                 defaultPrivileges
                         .withTimeout(5, TimeUnit.SECONDS)
                         .delete();
@@ -1276,8 +1276,8 @@ class DefaultPrivilegeReconcilerTest {
 
                 assertThat(publicHasExecute(clusterConnectionDb, databaseName, "\"test_owner_schema\".created_after_delete()")).isTrue();
             } finally {
-                // cleanup: delete the DefaultPrivilege, drop the schema and restore the built-in default privilege, else
-                // PostgreSQL cannot drop the owner role
+                // cleanup: delete the DefaultPrivilege, drop the schema and restore the built-in default privilege,
+                // else PostgreSQL cannot drop the owner role
                 defaultPrivileges
                         .withTimeout(5, TimeUnit.SECONDS)
                         .delete();
