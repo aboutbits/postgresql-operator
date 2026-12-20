@@ -53,7 +53,7 @@ The file must contain JSON with the following fields:
 
 The file must be accessible inside the operator Pod at the path in `adminSecretFileRef.path`.
 
-The Helm chart exposes the `app.volumes` and `app.volumeMounts` values for this.  
+The Helm chart exposes the `operator.volumes` and `operator.volumeMounts` values for this.  
 Both take the raw Kubernetes syntax, so any volume source that provides a file works.
 
 The value of `adminSecretFileRef.path` is the `mountPath` plus the name of the file. The volume source decides the file name:
@@ -185,7 +185,7 @@ stringData:
 Then mount it through the chart values:
 
 ```yaml
-app:
+operator:
   volumes:
     - name: db-credentials
       secret:
@@ -222,7 +222,7 @@ spec:
 Then mount it through the chart values:
 
 ```yaml
-app:
+operator:
   volumes:
     - name: db-credentials
       csi:
