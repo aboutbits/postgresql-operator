@@ -28,9 +28,19 @@ runs:
   using: composite
   steps:
     # Small and keyed per commit: this is what lets a consumer load the producer's
-    # compilation instead of repeating it.
+    # compilation instead of repeating it. Check the exact key first without restore-keys so a
+    # branch-local prefix match never shadows an exact hit on main (which lookup-compile skips
+    # re-saving).
     - name: Restore the compile layer
+      id: restore-compile
       if: inputs.mode == 'restore'
+      uses: actions/cache/restore@v6
+      with:
+        path: ~/.gradle/caches/build-cache-1
+        key: gradle-shared-build-cache-${{ runner.os }}-${{ runner.arch }}-${{ github.sha }}
+
+    - name: Restore the compile layer fallback
+      if: inputs.mode == 'restore' && steps.restore-compile.outputs.cache-hit != 'true'
       uses: actions/cache/restore@v6
       with:
         path: ~/.gradle/caches/build-cache-1
@@ -40,10 +50,18 @@ runs:
     # Large but rarely rewritten, so it is keyed by the dependency declarations and Gradle wrapper
     # properties rather than the commit. A consumer's own history covers every dependency except the
     # ones a push just added, which is exactly what this layer is for, and what `--offline` would
-    # otherwise fail on.
+    # otherwise fail on. Check the exact key first without restore-keys so a branch-local prefix
+    # match never shadows an exact hit on main (which lookup-deps skips re-saving).
     - name: Restore the dependency layer
       id: restore-deps
       if: inputs.mode == 'restore'
+      uses: actions/cache/restore@v6
+      with:
+        path: ~/.gradle/caches/modules-2
+        key: gradle-shared-deps-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('gradle.properties', 'gradle/libs.versions.toml', 'gradle/wrapper/gradle-wrapper.properties', 'settings.gradle.kts', '**/build.gradle.kts') }}
+
+    - name: Restore the dependency layer fallback
+      if: inputs.mode == 'restore' && steps.restore-deps.outputs.cache-hit != 'true'
       uses: actions/cache/restore@v6
       with:
         path: ~/.gradle/caches/modules-2
