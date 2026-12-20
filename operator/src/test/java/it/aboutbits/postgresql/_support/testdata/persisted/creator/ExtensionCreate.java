@@ -1,5 +1,7 @@
 package it.aboutbits.postgresql._support.testdata.persisted.creator;
 
+import static it.aboutbits.postgresql.core.ReclaimPolicy.DELETE;
+
 import io.fabric8.kubernetes.api.model.ObjectMetaBuilder;
 import io.fabric8.kubernetes.client.KubernetesClient;
 import it.aboutbits.postgresql._support.testdata.base.TestDataCreator;
@@ -8,15 +10,12 @@ import it.aboutbits.postgresql.core.ReclaimPolicy;
 import it.aboutbits.postgresql.core.ResourceRef;
 import it.aboutbits.postgresql.crd.extension.Extension;
 import it.aboutbits.postgresql.crd.extension.ExtensionSpec;
+import java.util.concurrent.TimeUnit;
 import lombok.AccessLevel;
 import lombok.Setter;
 import lombok.experimental.Accessors;
 import org.jspecify.annotations.NullMarked;
 import org.jspecify.annotations.Nullable;
-
-import java.util.concurrent.TimeUnit;
-
-import static it.aboutbits.postgresql.core.ReclaimPolicy.DELETE;
 
 @Setter
 @Accessors(fluent = true, chain = true)
@@ -53,11 +52,7 @@ public class ExtensionCreate extends TestDataCreator<Extension> {
 
     private ReclaimPolicy withReclaimPolicy = ReclaimPolicy.RETAIN;
 
-    public ExtensionCreate(
-            int numberOfItems,
-            Given given,
-            KubernetesClient kubernetesClient
-    ) {
+    public ExtensionCreate(int numberOfItems, Given given, KubernetesClient kubernetesClient) {
         super(numberOfItems);
         this.given = given;
         this.kubernetesClient = kubernetesClient;
@@ -79,8 +74,7 @@ public class ExtensionCreate extends TestDataCreator<Extension> {
         item.setMetadata(new ObjectMetaBuilder()
                 .withName(resourceName)
                 .withNamespace(namespace)
-                .build()
-        );
+                .build());
 
         var database = getDatabase();
 
@@ -101,20 +95,19 @@ public class ExtensionCreate extends TestDataCreator<Extension> {
 
         item.setSpec(spec);
 
-        kubernetesClient.resources(Extension.class)
+        kubernetesClient
+                .resources(Extension.class)
                 .inNamespace(namespace)
                 .resource(item)
                 .serverSideApply();
 
         //noinspection ConstantConditions
-        return kubernetesClient.resources(Extension.class)
+        return kubernetesClient
+                .resources(Extension.class)
                 .inNamespace(namespace)
                 .withName(resourceName)
                 .waitUntilCondition(
-                        extension -> extension != null && extension.getStatus() != null,
-                        5,
-                        TimeUnit.SECONDS
-                );
+                        extension -> extension != null && extension.getStatus() != null, 5, TimeUnit.SECONDS);
     }
 
     private @Nullable String getNamespace() {

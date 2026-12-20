@@ -21,24 +21,18 @@ public class ExtensionSpec {
     @Required
     @ValidationRule(
             value = "self == oldSelf",
-            message = "The Extension database is immutable. Moving an extension to another database requires dropping it and creating it in the new database."
-    )
-    @ValidationRule(
-            value = "self.trim().size() > 0",
-            message = "The Extension database must not be empty."
-    )
+            message =
+                    "The Extension database is immutable. Moving an extension to another database requires dropping it and creating it in the new database.")
+    @ValidationRule(value = "self.trim().size() > 0", message = "The Extension database must not be empty.")
     private String database = "";
 
     /// The name of the extension, as `pg_available_extensions` lists it, for example `pgcrypto` or `hstore`.
     @Required
     @ValidationRule(
             value = "self == oldSelf",
-            message = "The Extension name is immutable. PostgreSQL cannot rename an extension, and a different name is a different extension."
-    )
-    @ValidationRule(
-            value = "self.trim().size() > 0",
-            message = "The Extension name must not be empty."
-    )
+            message =
+                    "The Extension name is immutable. PostgreSQL cannot rename an extension, and a different name is a different extension.")
+    @ValidationRule(value = "self.trim().size() > 0", message = "The Extension name must not be empty.")
     private String name = "";
 
     /// The schema that contains the objects of the extension. The schema must exist.
@@ -50,10 +44,7 @@ public class ExtensionSpec {
     /// current schema.
     @io.fabric8.generator.annotation.Nullable
     @JsonInclude(JsonInclude.Include.NON_NULL)
-    @ValidationRule(
-            value = "self.trim().size() > 0",
-            message = "The Extension schema must not be empty."
-    )
+    @ValidationRule(value = "self.trim().size() > 0", message = "The Extension schema must not be empty.")
     private @Nullable String schema = null;
 
     /// If set, the Operator creates the extension in this version, and updates it to this version when the installed
@@ -63,10 +54,7 @@ public class ExtensionSpec {
     /// If removed later, the extension keeps its installed version.
     @io.fabric8.generator.annotation.Nullable
     @JsonInclude(JsonInclude.Include.NON_NULL)
-    @ValidationRule(
-            value = "self.trim().size() > 0",
-            message = "The Extension version must not be empty."
-    )
+    @ValidationRule(value = "self.trim().size() > 0", message = "The Extension version must not be empty.")
     private @Nullable String version = null;
 
     /// Whether the Operator also creates the extensions that this extension requires and that are not installed

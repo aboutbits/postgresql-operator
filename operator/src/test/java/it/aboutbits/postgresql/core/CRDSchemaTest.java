@@ -1,19 +1,18 @@
 package it.aboutbits.postgresql.core;
 
+import static org.assertj.core.api.Assertions.assertThat;
+
 import io.fabric8.kubernetes.api.model.apiextensions.v1.JSONSchemaProps;
 import io.fabric8.kubernetes.client.KubernetesClient;
 import io.quarkus.test.junit.QuarkusTest;
-import lombok.RequiredArgsConstructor;
-import org.jspecify.annotations.NullMarked;
-import org.junit.jupiter.api.DisplayName;
-import org.junit.jupiter.api.Test;
-
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
-
-import static org.assertj.core.api.Assertions.assertThat;
+import lombok.RequiredArgsConstructor;
+import org.jspecify.annotations.NullMarked;
+import org.junit.jupiter.api.DisplayName;
+import org.junit.jupiter.api.Test;
 
 @QuarkusTest
 @RequiredArgsConstructor
@@ -26,15 +25,11 @@ class CRDSchemaTest {
     private final KubernetesClient kubernetesClient;
 
     @Test
-    @DisplayName("No boolean or number property of a CRD should be nullable, so that the API server drops a null and the Java default applies")
+    @DisplayName(
+            "No boolean or number property of a CRD should be nullable, so that the API server drops a null and the Java default applies")
     void primitiveProperties_areNotNullable() {
         // given
-        var crds = kubernetesClient.apiextensions()
-                .v1()
-                .customResourceDefinitions()
-                .list()
-                .getItems()
-                .stream()
+        var crds = kubernetesClient.apiextensions().v1().customResourceDefinitions().list().getItems().stream()
                 .filter(crd -> crd.getSpec().getGroup().equals(CRD_GROUP))
                 .toList();
 
@@ -48,8 +43,7 @@ class CRDSchemaTest {
                 collectNullablePrimitives(
                         crd.getSpec().getNames().getKind(),
                         version.getSchema().getOpenAPIV3Schema(),
-                        nullablePrimitives
-                );
+                        nullablePrimitives);
             }
         }
 
@@ -58,10 +52,7 @@ class CRDSchemaTest {
     }
 
     private static void collectNullablePrimitives(
-            String path,
-            JSONSchemaProps schema,
-            List<String> nullablePrimitives
-    ) {
+            String path, JSONSchemaProps schema, List<String> nullablePrimitives) {
         var nullable = schema.getNullable();
         var type = schema.getType();
         if (type != null && PRIMITIVE_TYPES.contains(type) && nullable != null && nullable) {
@@ -70,7 +61,8 @@ class CRDSchemaTest {
 
         Map<String, JSONSchemaProps> properties = schema.getProperties();
         if (properties != null) {
-            properties.forEach((name, property) -> collectNullablePrimitives(path + "." + name, property, nullablePrimitives));
+            properties.forEach(
+                    (name, property) -> collectNullablePrimitives(path + "." + name, property, nullablePrimitives));
         }
 
         var items = schema.getItems();

@@ -1,5 +1,11 @@
 package it.aboutbits.postgresql.crd.clusterconnection;
 
+import static it.aboutbits.postgresql.core.ReclaimPolicy.DELETE;
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatNoException;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.assertj.core.api.Assertions.within;
+
 import io.fabric8.kubernetes.client.KubernetesClient;
 import io.fabric8.kubernetes.client.KubernetesClientException;
 import io.fabric8.kubernetes.client.dsl.base.PatchContext;
@@ -13,17 +19,6 @@ import it.aboutbits.postgresql.core.CRPhase;
 import it.aboutbits.postgresql.core.CRStatus;
 import it.aboutbits.postgresql.core.FileRef;
 import it.aboutbits.postgresql.core.PostgreSQLContextFactory;
-import lombok.RequiredArgsConstructor;
-import org.eclipse.microprofile.config.inject.ConfigProperty;
-import org.jooq.DSLContext;
-import org.jspecify.annotations.NullMarked;
-import org.jspecify.annotations.Nullable;
-import org.junit.jupiter.api.BeforeEach;
-import org.junit.jupiter.api.DisplayName;
-import org.junit.jupiter.api.Nested;
-import org.junit.jupiter.api.Test;
-import org.junit.jupiter.params.ParameterizedTest;
-
 import java.io.IOException;
 import java.nio.file.Files;
 import java.time.OffsetDateTime;
@@ -34,12 +29,16 @@ import java.util.Objects;
 import java.util.Optional;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicReference;
-
-import static it.aboutbits.postgresql.core.ReclaimPolicy.DELETE;
-import static org.assertj.core.api.Assertions.assertThat;
-import static org.assertj.core.api.Assertions.assertThatNoException;
-import static org.assertj.core.api.Assertions.assertThatThrownBy;
-import static org.assertj.core.api.Assertions.within;
+import lombok.RequiredArgsConstructor;
+import org.eclipse.microprofile.config.inject.ConfigProperty;
+import org.jooq.DSLContext;
+import org.jspecify.annotations.NullMarked;
+import org.jspecify.annotations.Nullable;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.DisplayName;
+import org.junit.jupiter.api.Nested;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
 
 @QuarkusTest
 @RequiredArgsConstructor
@@ -77,21 +76,19 @@ class ClusterConnectionReconcilerTest {
             fileRef.setPath("/mnt/secrets/db-credentials.json");
 
             assertThatThrownBy(() -> given.one()
-                    .clusterConnection()
-                    .withAdminSecretFileRef(fileRef)
-                    .returnFirst()
-            ).isInstanceOf(KubernetesClientException.class)
+                            .clusterConnection()
+                            .withAdminSecretFileRef(fileRef)
+                            .returnFirst())
+                    .isInstanceOf(KubernetesClientException.class)
                     .hasMessageContaining("Exactly one of");
         }
 
         @Test
         @DisplayName("when neither adminSecretRef nor adminSecretFileRef set, should reject")
         void whenNeitherSet_shouldReject() {
-            assertThatThrownBy(() -> given.one()
-                    .clusterConnection()
-                    .withoutAdminSecret()
-                    .returnFirst()
-            ).isInstanceOf(KubernetesClientException.class)
+            assertThatThrownBy(() ->
+                            given.one().clusterConnection().withoutAdminSecret().returnFirst())
+                    .isInstanceOf(KubernetesClientException.class)
                     .hasMessageContaining("Exactly one of");
         }
 
@@ -103,11 +100,11 @@ class ClusterConnectionReconcilerTest {
             fileRef.setPath(blankOrEmptyString);
 
             assertThatThrownBy(() -> given.one()
-                    .clusterConnection()
-                    .withoutAdminSecret()
-                    .withAdminSecretFileRef(fileRef)
-                    .returnFirst()
-            ).isInstanceOf(KubernetesClientException.class)
+                            .clusterConnection()
+                            .withoutAdminSecret()
+                            .withAdminSecretFileRef(fileRef)
+                            .returnFirst())
+                    .isInstanceOf(KubernetesClientException.class)
                     .hasMessageContaining("must not be empty");
         }
     }
@@ -116,16 +113,12 @@ class ClusterConnectionReconcilerTest {
     @DisplayName("When a ClusterConnection is created, the status should be ready")
     void createsCustomResource_andReconcilerStatusIsReady() {
         // given / when
-        var customResource = given.one()
-                .clusterConnection()
-                .withName("test-connection")
-                .returnFirst();
+        var customResource =
+                given.one().clusterConnection().withName("test-connection").returnFirst();
 
         // then
         var dslAtomic = new AtomicReference<@Nullable DSLContext>();
-        assertThatNoException().isThrownBy(
-                () -> dslAtomic.set(postgreSQLContextFactory.getDSLContext(customResource))
-        );
+        assertThatNoException().isThrownBy(() -> dslAtomic.set(postgreSQLContextFactory.getDSLContext(customResource)));
 
         var dsl = Objects.requireNonNull(dslAtomic.get());
 
@@ -135,10 +128,7 @@ class ClusterConnectionReconcilerTest {
         expectedStatus.setMessage(version);
 
         assertThatClusterConnectionHasExpectedStatus(
-                customResource,
-                expectedStatus,
-                OffsetDateTime.now(ZoneOffset.UTC)
-        );
+                customResource, expectedStatus, OffsetDateTime.now(ZoneOffset.UTC));
     }
 
     @Test
@@ -147,12 +137,9 @@ class ClusterConnectionReconcilerTest {
         // given
         var credentialsFile = Files.createTempFile("db-credentials", ".json");
         try {
-            Files.writeString(
-                    credentialsFile,
-                    """
+            Files.writeString(credentialsFile, """
                     {"username": "%s", "password": "%s"}
-                    """.formatted(dbUsername, dbPassword)
-            );
+                    """.formatted(dbUsername, dbPassword));
 
             var fileRef = new FileRef();
             fileRef.setPath(credentialsFile.toAbsolutePath().toString());
@@ -167,9 +154,8 @@ class ClusterConnectionReconcilerTest {
 
             // then
             var dslAtomic = new AtomicReference<@Nullable DSLContext>();
-            assertThatNoException().isThrownBy(
-                    () -> dslAtomic.set(postgreSQLContextFactory.getDSLContext(customResource))
-            );
+            assertThatNoException()
+                    .isThrownBy(() -> dslAtomic.set(postgreSQLContextFactory.getDSLContext(customResource)));
 
             var dsl = Objects.requireNonNull(dslAtomic.get());
 
@@ -179,10 +165,7 @@ class ClusterConnectionReconcilerTest {
             expectedStatus.setMessage(version);
 
             assertThatClusterConnectionHasExpectedStatus(
-                    customResource,
-                    expectedStatus,
-                    OffsetDateTime.now(ZoneOffset.UTC)
-            );
+                    customResource, expectedStatus, OffsetDateTime.now(ZoneOffset.UTC));
         } finally {
             Files.deleteIfExists(credentialsFile);
         }
@@ -230,36 +213,38 @@ class ClusterConnectionReconcilerTest {
         var name = clusterConnection.getMetadata().getName();
 
         // when: a JSON patch stores the null, as a manifest with an empty value does
-        var patched = kubernetesClient.resources(ClusterConnection.class)
+        var patched = kubernetesClient
+                .resources(ClusterConnection.class)
                 .inNamespace(namespace)
                 .withName(name)
                 .patch(
                         PatchContext.of(PatchType.JSON),
-                        "[{\"op\":\"add\",\"path\":\"/spec/parameters\",\"value\":null}]"
-                );
+                        "[{\"op\":\"add\",\"path\":\"/spec/parameters\",\"value\":null}]");
 
         var generation = patched.getMetadata().getGeneration();
 
         // precondition: the API server stores the null
-        var stored = kubernetesClient.genericKubernetesResources(patched.getApiVersion(), patched.getKind())
+        var stored = kubernetesClient
+                .genericKubernetesResources(patched.getApiVersion(), patched.getKind())
                 .inNamespace(namespace)
                 .withName(name)
                 .get();
 
-        var storedSpec = (Map<?, ?>) Objects.requireNonNull(stored.getAdditionalProperties().get("spec"));
+        var storedSpec = (Map<?, ?>)
+                Objects.requireNonNull(stored.getAdditionalProperties().get("spec"));
         assertThat(storedSpec.containsKey("parameters")).isTrue();
         assertThat(storedSpec.get("parameters")).isNull();
 
         // then
         //noinspection ConstantConditions
-        var reconciled = kubernetesClient.resources(ClusterConnection.class)
+        var reconciled = kubernetesClient
+                .resources(ClusterConnection.class)
                 .inNamespace(namespace)
                 .withName(name)
                 .waitUntilCondition(
                         c -> c.getStatus() != null && c.getStatus().getObservedGeneration() >= generation,
                         5,
-                        TimeUnit.SECONDS
-                );
+                        TimeUnit.SECONDS);
 
         assertThat(reconciled.getStatus().getPhase()).isEqualTo(CRPhase.READY);
 
@@ -278,9 +263,7 @@ class ClusterConnectionReconcilerTest {
     @DisplayName("The test PostgreSQL server should match test.postgresql-major-version")
     void testDatabase_matchesConfiguredMajorVersion() {
         // given
-        var clusterConnection = given.one()
-                .clusterConnection()
-                .returnFirst();
+        var clusterConnection = given.one().clusterConnection().returnFirst();
 
         // when / then
         assertThat(clusterConnection.getStatus().getPhase()).isEqualTo(CRPhase.READY);
@@ -290,9 +273,8 @@ class ClusterConnectionReconcilerTest {
             assertThat(composeDatabasePort).isEmpty();
         }
         try (var dsl = postgreSQLContextFactory.getDSLContext(clusterConnection)) {
-            var actualMajorVersion = dsl.connectionResult(
-                    connection -> connection.getMetaData().getDatabaseMajorVersion()
-            );
+            var actualMajorVersion =
+                    dsl.connectionResult(connection -> connection.getMetaData().getDatabaseMajorVersion());
 
             assertThat(actualMajorVersion).isEqualTo(expectedMajorVersion);
         }
@@ -304,7 +286,8 @@ class ClusterConnectionReconcilerTest {
         clusterConnection.getMetadata().setManagedFields(null);
         clusterConnection.getMetadata().setResourceVersion(null);
 
-        var applied = kubernetesClient.resources(ClusterConnection.class)
+        var applied = kubernetesClient
+                .resources(ClusterConnection.class)
                 .inNamespace(namespace)
                 .resource(clusterConnection)
                 .serverSideApply();
@@ -312,33 +295,24 @@ class ClusterConnectionReconcilerTest {
         var generation = applied.getMetadata().getGeneration();
 
         //noinspection ConstantConditions
-        return kubernetesClient.resources(ClusterConnection.class)
+        return kubernetesClient
+                .resources(ClusterConnection.class)
                 .inNamespace(namespace)
                 .withName(applied.getMetadata().getName())
                 .waitUntilCondition(
                         c -> c.getStatus() != null && c.getStatus().getObservedGeneration() >= generation,
                         5,
-                        TimeUnit.SECONDS
-                );
+                        TimeUnit.SECONDS);
     }
 
     private static void assertThatClusterConnectionHasExpectedStatus(
-            ClusterConnection clusterConnection,
-            CRStatus expectedStatus,
-            OffsetDateTime now
-    ) {
+            ClusterConnection clusterConnection, CRStatus expectedStatus, OffsetDateTime now) {
         assertThat(clusterConnection)
                 .isNotNull()
                 .extracting(ClusterConnection::getStatus)
                 .satisfies(status -> {
-                    assertThat(status.getLastProbeTime()).isCloseTo(
-                            now,
-                            within(5, ChronoUnit.SECONDS)
-                    );
-                    assertThat(status.getLastPhaseTransitionTime()).isCloseTo(
-                            now,
-                            within(5, ChronoUnit.SECONDS)
-                    );
+                    assertThat(status.getLastProbeTime()).isCloseTo(now, within(5, ChronoUnit.SECONDS));
+                    assertThat(status.getLastPhaseTransitionTime()).isCloseTo(now, within(5, ChronoUnit.SECONDS));
                 })
                 .usingRecursiveComparison()
                 .ignoringFields("lastProbeTime", "lastPhaseTransitionTime")

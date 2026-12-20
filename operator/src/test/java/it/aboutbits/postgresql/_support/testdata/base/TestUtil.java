@@ -1,5 +1,7 @@
 package it.aboutbits.postgresql._support.testdata.base;
 
+import static org.awaitility.Awaitility.await;
+
 import io.fabric8.kubernetes.api.model.HasMetadata;
 import io.fabric8.kubernetes.client.KubernetesClient;
 import io.fabric8.kubernetes.client.KubernetesClientException;
@@ -13,14 +15,11 @@ import it.aboutbits.postgresql.crd.extension.Extension;
 import it.aboutbits.postgresql.crd.grant.Grant;
 import it.aboutbits.postgresql.crd.role.Role;
 import it.aboutbits.postgresql.crd.schema.Schema;
-import org.jspecify.annotations.NullMarked;
-
 import java.net.HttpURLConnection;
 import java.time.Duration;
 import java.util.Objects;
 import java.util.concurrent.TimeUnit;
-
-import static org.awaitility.Awaitility.await;
+import org.jspecify.annotations.NullMarked;
 
 @NullMarked
 public final class TestUtil {
@@ -37,11 +36,9 @@ public final class TestUtil {
 
     /// Deletes the [Database] resource and waits until it is gone; drops the PostgreSQL database only when its
     /// `reclaimPolicy` is `Delete`.
-    public static void dropDatabase(
-            KubernetesClient kubernetesClient,
-            Database database
-    ) {
-        var databaseResource = kubernetesClient.resources(Database.class)
+    public static void dropDatabase(KubernetesClient kubernetesClient, Database database) {
+        var databaseResource = kubernetesClient
+                .resources(Database.class)
                 .inNamespace(database.getMetadata().getNamespace())
                 .withName(database.getMetadata().getName());
 
@@ -52,17 +49,18 @@ public final class TestUtil {
                 .until(() -> databaseResource.get() == null);
     }
 
-    public static void deleteResource(
-            KubernetesClient kubernetesClient,
-            Class<? extends HasMetadata> resourceClass
-    ) {
+    public static void deleteResource(KubernetesClient kubernetesClient, Class<? extends HasMetadata> resourceClass) {
         // Async call to the Kubernetes API Server that triggers the Operator Controllers
         kubernetesClient.resources(resourceClass).delete();
 
         // Wait for the Operator Controller to finish the CR cleanup
         await().atMost(Duration.ofSeconds(5))
                 .pollInterval(Duration.ofMillis(100))
-                .until(() -> kubernetesClient.resources(resourceClass).list().getItems().isEmpty());
+                .until(() -> kubernetesClient
+                        .resources(resourceClass)
+                        .list()
+                        .getItems()
+                        .isEmpty());
     }
 
     /// Deletes the resource and removes its finalizers, for a resource whose delete never finishes, for example in the
@@ -81,6 +79,5 @@ public final class TestUtil {
         resource.waitUntilCondition(Objects::isNull, 5, TimeUnit.SECONDS);
     }
 
-    private TestUtil() {
-    }
+    private TestUtil() {}
 }

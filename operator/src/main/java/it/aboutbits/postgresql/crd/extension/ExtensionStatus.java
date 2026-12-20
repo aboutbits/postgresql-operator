@@ -18,6 +18,7 @@ public class ExtensionStatus extends CRStatus {
     /// The `extversion` of the extension in `pg_extension`, which `ALTER EXTENSION ... UPDATE` changes.
     private @Nullable String installedVersion = null;
 
-    /// The default version of the extension on the server. It changes when the server gets a new package of the extension.
+    /// The default version of the extension on the server. It changes when the server gets a new package of the
+    /// extension.
     private @Nullable String defaultVersion = null;
 }

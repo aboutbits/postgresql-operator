@@ -1,11 +1,11 @@
 package it.aboutbits.postgresql.crd.clusterconnection;
 
+import static org.assertj.core.api.Assertions.assertThat;
+
 import io.fabric8.kubernetes.client.utils.KubernetesSerialization;
 import org.jspecify.annotations.NullMarked;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
-
-import static org.assertj.core.api.Assertions.assertThat;
 
 @NullMarked
 class ClusterConnectionSpecTest {
@@ -18,10 +18,7 @@ class ClusterConnectionSpecTest {
                    """;
 
         // when
-        var spec = new KubernetesSerialization().unmarshal(
-                json,
-                ClusterConnectionSpec.class
-        );
+        var spec = new KubernetesSerialization().unmarshal(json, ClusterConnectionSpec.class);
 
         // then
         assertThat(spec.getParameters()).isNotNull().isEmpty();
