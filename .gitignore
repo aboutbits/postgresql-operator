@@ -14,7 +14,6 @@ operator/.kube/
 ### IntelliJ IDEA ###
 # Reference: https://intellij-support.jetbrains.com/hc/en-us/articles/206544839
 .idea/*
-!.idea/codeStyles
 !.idea/.gitignore
 !.idea/encodings.xml
 !.idea/misc.xml
