@@ -97,21 +97,23 @@ class HelmTest {
         var values = serialization.unmarshal(
                 Files.newInputStream(chartPath.resolve("values.yaml")), new TypeReference<Map<String, Object>>() {});
 
-        assertThat(values).containsKey(rootValuesAlias);
+        assertThat(rootValuesAlias).isEqualTo("operator");
+        assertThat(values).containsKey(rootValuesAlias).doesNotContainKey("app");
 
         // Safe: Jackson reads the nested YAML mapping of the chart values as a Map<String, Object>
         @SuppressWarnings("unchecked")
-        var appValues = (Map<String, Object>) values.get(rootValuesAlias);
+        var operatorValues = (Map<String, Object>) values.get(rootValuesAlias);
 
-        Objects.requireNonNull(appValues, "appValues should not be null");
-        assertThat(appValues.get("image")).isNotNull();
+        Objects.requireNonNull(operatorValues, "operatorValues should not be null");
+        assertThat(operatorValues.get("image")).isNotNull();
 
         // The list values must default to a real empty list.
         // `operator/src/main/helm/values.yaml` provides these defaults.
         for (var listValue : LIST_VALUES) {
-            assertThat(appValues.get(listValue))
+            assertThat(operatorValues.get(listValue))
                     .withFailMessage(
-                            "app.%s should default to an empty list, but was %s", listValue, appValues.get(listValue))
+                            "%s.%s should default to an empty list, but was %s",
+                            rootValuesAlias, listValue, operatorValues.get(listValue))
                     .isEqualTo(List.of());
         }
 
@@ -125,16 +127,24 @@ class HelmTest {
         var valuesSchema =
                 serialization.unmarshal(Files.newInputStream(chartPath.resolve("values.schema.json")), JsonNode.class);
 
+        assertThat(valuesSchema.at("/properties/app").isMissingNode()).isTrue();
+        assertThat(valuesSchema
+                        .at("/properties/%s/properties/affinity/type".formatted(rootValuesAlias))
+                        .asString())
+                .isEqualTo("object");
+
         for (var listValue : LIST_VALUES) {
             var schemaProperty = valuesSchema.at("/properties/%s/properties/%s".formatted(rootValuesAlias, listValue));
 
             assertThat(schemaProperty.path("type").asString())
-                    .withFailMessage("app.%s should be typed as an array in values.schema.json", listValue)
+                    .withFailMessage(
+                            "%s.%s should be typed as an array in values.schema.json", rootValuesAlias, listValue)
                     .isEqualTo("array");
 
             // These values have no `quarkus.helm.values` entry, so the description has to come from the schema.
             assertThat(schemaProperty.path("description").asString())
-                    .withFailMessage("app.%s should have a description in values.schema.json", listValue)
+                    .withFailMessage(
+                            "%s.%s should have a description in values.schema.json", rootValuesAlias, listValue)
                     .isNotBlank();
         }
 
@@ -160,9 +170,11 @@ class HelmTest {
         // A wrong `nindent` produces invalid YAML as soon as a user sets the value.
         assertThat(chartPath.resolve("templates/deployment.yaml"))
                 .content()
-                .contains("imagePullSecrets: {{- toYaml (.Values.app.imagePullSecrets | default list) | nindent 8 }}")
-                .contains("volumes: {{- toYaml (.Values.app.volumes | default list) | nindent 8 }}")
-                .contains("volumeMounts: {{- toYaml (.Values.app.volumeMounts | default list) | nindent 12 }}");
+                .contains("affinity: {{- toYaml (.Values.operator.affinity | default dict) | nindent 8 }}")
+                .contains(
+                        "imagePullSecrets: {{- toYaml (.Values.operator.imagePullSecrets | default list) | nindent 8 }}")
+                .contains("volumes: {{- toYaml (.Values.operator.volumes | default list) | nindent 8 }}")
+                .contains("volumeMounts: {{- toYaml (.Values.operator.volumeMounts | default list) | nindent 12 }}");
 
         for (var crdName : CRD_NAMES) {
             assertThat(chartPath.resolve("templates/%sreconciler-crd-role-binding.yaml".formatted(crdName)))
@@ -239,6 +251,7 @@ class HelmTest {
 
                         assertThat(podSpec.getContainers()).singleElement().satisfies(container -> {
                             assertThat(container.getName()).isEqualTo(kubernetesName);
+                            assertThat(container.getImage()).isEqualTo("postgresql-operator:test");
                             assertThat(container.getVolumeMounts()).isEmpty();
                         });
                     });
@@ -307,6 +320,7 @@ class HelmTest {
 
             assertThat(podSpec.getContainers()).singleElement().satisfies(container -> {
                 assertThat(container.getName()).isEqualTo(kubernetesName);
+                assertThat(container.getImage()).isEqualTo("postgresql-operator:test");
                 assertThat(container.getVolumeMounts())
                         .extracting(VolumeMount::getMountPath)
                         .containsExactly("/mnt/secrets", "/mnt/aws");
@@ -470,7 +484,7 @@ class HelmTest {
 
     private static Path createTempValuesWithVolumes() throws IOException {
         var values = """
-                app:
+                operator:
                   image: postgresql-operator:test
                   imagePullSecrets:
                     - name: my-registry-secret

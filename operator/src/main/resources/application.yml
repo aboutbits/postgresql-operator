@@ -79,6 +79,7 @@ quarkus:
         url: https://aboutbits.it/
     create-tar-file: true
     extension: tgz
+    values-root-alias: operator
     values:
       replicas:
         property: replicas
@@ -131,18 +132,18 @@ quarkus:
         # A value that only `src/main/helm/values.yaml` provides has no `quarkus.helm.values` entry,
         # so its description belongs here.
         "affinity":
-          name: app.affinity
+          name: operator.affinity
           type: object
         "imagePullSecrets":
-          name: app.imagePullSecrets
+          name: operator.imagePullSecrets
           type: array
           description: Kubernetes image pull secrets to use if the OCI image is hosted on a private registry
         "volumes":
-          name: app.volumes
+          name: operator.volumes
           type: array
           description: Additional volumes for the operator Pod, for example a Secret volume or a Secrets Store CSI volume
         "volumeMounts":
-          name: app.volumeMounts
+          name: operator.volumeMounts
           type: array
           description: Additional volume mounts for the operator container
     expressions:
@@ -159,16 +160,16 @@ quarkus:
         expression: "{{ .Release.Name }}"
         path: (kind == Deployment).spec.template.metadata.labels.'app.kubernetes.io/name'
       affinity:
-        expression: "{{- toYaml (.Values.app.affinity | default dict) | nindent 8 }}"
+        expression: "{{- toYaml (.Values.operator.affinity | default dict) | nindent 8 }}"
         path: (kind == Deployment).spec.template.spec.affinity
       image-pull-secrets:
-        expression: "{{- toYaml (.Values.app.imagePullSecrets | default list) | nindent 8 }}"
+        expression: "{{- toYaml (.Values.operator.imagePullSecrets | default list) | nindent 8 }}"
         path: (kind == Deployment).spec.template.spec.imagePullSecrets
       volumes:
-        expression: "{{- toYaml (.Values.app.volumes | default list) | nindent 8 }}"
+        expression: "{{- toYaml (.Values.operator.volumes | default list) | nindent 8 }}"
         path: (kind == Deployment).spec.template.spec.volumes
       volume-mounts:
-        expression: "{{- toYaml (.Values.app.volumeMounts | default list) | nindent 12 }}"
+        expression: "{{- toYaml (.Values.operator.volumeMounts | default list) | nindent 12 }}"
         path: (kind == Deployment).spec.template.spec.containers.(name == ${quarkus.kubernetes.name}).volumeMounts
   kubernetes:
     name: postgresql-operator

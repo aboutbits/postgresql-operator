@@ -6,7 +6,7 @@
 # adds no entry to the generated `values.yaml`. A `quarkus.helm.values` entry cannot do it
 # either: it creates a missing field only with a default value, and the Quarkus configuration
 # cannot express an empty list.
-app:
+operator:
   imagePullSecrets: []
   volumes: []
   volumeMounts: []

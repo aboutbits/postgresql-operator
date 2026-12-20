@@ -5,6 +5,32 @@ If neither your target version nor any version between your current version and 
 Note that `helm upgrade` does not install or update CRDs: apply any listed CRDs before running `helm upgrade`, and pass your existing `-f` / `--values` files so Helm keeps custom values.
 Just upgrade and enjoy.
 
+## 0.9.x to 1.0.0
+
+### Helm values root renamed from `app` to `operator`
+
+`1.0.0` renames the top-level Helm values key from `app` to `operator` (for example `operator.image`, `operator.replicas`, `operator.resources`, `operator.envs`, `operator.affinity`, `operator.imagePullSecrets`, `operator.volumes`, and `operator.volumeMounts`).
+Helm ignores unknown top-level keys, so move all entries under `app:` in your `values.yaml` (and any `--set app.*` flags) to `operator:` before upgrading; otherwise custom settings such as namespace restrictions, volumes, or image pull secrets revert to defaults.
+If you store overrides only in the Helm release (for example from earlier `--set` flags upgraded with `--reuse-values`), export them with `helm get values <release> -n <namespace> -o yaml > values.yaml`, rename `app:` to `operator:`, and pass the file to `helm upgrade --reset-values -f values.yaml`.
+
+Before:
+
+```yaml
+app:
+  replicas: 1
+  envs:
+    QUARKUS_LOG_CONSOLE_JSON_ENABLED: true
+```
+
+After:
+
+```yaml
+operator:
+  replicas: 1
+  envs:
+    QUARKUS_LOG_CONSOLE_JSON_ENABLED: true
+```
+
 ## 0.8.x to 0.9.0
 
 ### Before applying the new CRDs
