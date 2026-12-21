@@ -1,14 +1,5 @@
 {
   "properties": {
-    "crds": {
-      "type": "object",
-      "properties": {
-        "enabled": {
-          "type": "boolean",
-          "description": "Install and upgrade the Custom Resource Definitions (CRDs) with the chart. Set it to false to manage the CRDs outside of Helm."
-        }
-      }
-    },
     "operator": {
       "properties": {
         "nodeSelector": {
