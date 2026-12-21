@@ -535,8 +535,7 @@ class HelmTest {
     @DisplayName("When the chart is rendered without crds.enabled, it should contain each CRD")
     void helmTemplate_withoutCrdsValue_rendersCrds() {
         // when
-        // `helm upgrade --reuse-values` from a chart without `crds` renders the chart with the old values.
-        // `null` removes the value, the same as those old values.
+        // A user value can remove `crds`, such as `--set crds=null`. The chart then installs the CRDs by default.
         var crds =
                 itemsOf(render("crds-value-missing-render-test", "--set", "crds=null"), CustomResourceDefinition.class);
 

@@ -2,7 +2,7 @@
 
 These upgrade guidelines only contain instructions for version upgrades which require manual modifications on the user's side.
 If neither your target version nor any version between your current version and your target version is listed here, then there is nothing to do for you. When upgrading across multiple versions, review every listed section above your current version up to and including your target version, from oldest to newest.
-Note that `helm upgrade` does not install or update CRDs: apply any listed CRDs before running `helm upgrade`, and pass your existing `-f` / `--values` files so Helm keeps custom values.
+Up to `0.9.x`, `helm upgrade` does not install or update CRDs: for those versions, apply any listed CRDs before running `helm upgrade`. From `1.0.0`, the Helm chart installs and upgrades the CRDs itself. Pass your existing `-f` / `--values` files so Helm keeps custom values.
 Just upgrade and enjoy.
 
 ## 0.9.x to 1.0.0
@@ -31,6 +31,34 @@ operator:
   envs:
     QUARKUS_LOG_CONSOLE_JSON_ENABLED: true
 ```
+
+### CRDs installed and upgraded by the Helm chart
+
+From `1.0.0`, the Helm chart installs and upgrades the seven CRDs as resources of the release, so each `helm upgrade` also upgrades them. Helm keeps the CRDs on `helm uninstall` (`helm.sh/resource-policy: keep`).
+
+The CRDs that an earlier chart installed from its `crds/` directory have no Helm ownership metadata, so the first `helm upgrade` to `1.0.0` fails with `invalid ownership metadata`. Helm must adopt the CRDs once:
+
+- With Helm 3.17 or later, or Helm 4, add `--take-ownership` to the upgrade, together with `--reset-values` from [the values root rename](#helm-values-root-renamed-from-app-to-operator):
+
+  ```bash
+  helm upgrade <release> oci://ghcr.io/aboutbits/helm-charts/postgresql-operator --version 1.0.0 --namespace <namespace> --reset-values -f values.yaml --take-ownership
+  ```
+
+- With an older Helm, label and annotate the CRDs once before the upgrade. Replace `<release>` and `<namespace>` with the name and the namespace of your Helm release:
+
+  ```bash
+  kubectl label crd clusterconnections.postgresql.aboutbits.it databases.postgresql.aboutbits.it schemas.postgresql.aboutbits.it extensions.postgresql.aboutbits.it roles.postgresql.aboutbits.it grants.postgresql.aboutbits.it defaultprivileges.postgresql.aboutbits.it app.kubernetes.io/managed-by=Helm --overwrite
+  kubectl annotate crd clusterconnections.postgresql.aboutbits.it databases.postgresql.aboutbits.it schemas.postgresql.aboutbits.it extensions.postgresql.aboutbits.it roles.postgresql.aboutbits.it grants.postgresql.aboutbits.it defaultprivileges.postgresql.aboutbits.it meta.helm.sh/release-name=<release> meta.helm.sh/release-namespace=<namespace> --overwrite
+  ```
+
+- With Flux, a `HelmRelease` cannot pass `--take-ownership`. If its upgrade to `1.0.0` fails with `invalid ownership metadata`, run the commands above, then reconcile the `HelmRelease` again. Use the name of the Helm release that Flux manages (`spec.releaseName`; without it, `<targetNamespace>-<name>` when `spec.targetNamespace` is set, else the name of the `HelmRelease`) and the namespace of the release (`spec.targetNamespace`, else the namespace of the `HelmRelease`).
+
+Also note:
+
+- **Helm 4 and CRDs applied with server-side apply:** the [0.8.x to 0.9.0](#08x-to-090) steps apply the CRDs with `kubectl apply --server-side`. Helm 4 then fails with `conflict with "kubectl": .spec.versions`. Add `--force-conflicts` to that one `helm upgrade`.
+- **CRDs managed outside of Helm:** `--skip-crds`, Argo CD `skipCrds`, and Flux `crds: Skip` affect only the `crds/` directory of a chart, so they no longer skip the CRDs. The same holds for `helm template` without `--include-crds` and for Kustomize `helmCharts` without `includeCRDs`: their output now contains the CRDs. Set `crds.enabled=false` instead. Helm then does not touch the CRDs, the adoption above is not necessary, and you apply the `*.postgresql.aboutbits.it-v1.yml` files of each release yourself before the upgrade. With Argo CD `skipCrds`, set `crds.enabled=false` in the same change as the version bump to `1.0.0`. An Argo CD Application that applied the `0.9.x` CRDs itself (without `skipCrds`) and moves to `crds.enabled=false` must first sync the `1.0.0` chart with `crds.enabled` at its default, so that the annotations `argocd.argoproj.io/sync-options: Prune=false` and `argocd.argoproj.io/compare-options: IgnoreExtraneous` reach the CRDs, and only then set `crds.enabled=false`: otherwise Argo CD prunes the CRDs, and with them every custom resource.
+- **`helm show crds`:** it no longer returns the CRDs, because they are not in the `crds/` directory of the chart. Use the `*.postgresql.aboutbits.it-v1.yml` files of the release, or `helm template <chart> --show-only templates/crds.yaml`.
+- **A new install after `helm uninstall`:** the kept CRDs still have the old release name and namespace in their annotations, so an install with a different release name or namespace needs `--take-ownership`, or the commands above with the new values.
 
 ### Controller names prefixed with `postgresql`
 
