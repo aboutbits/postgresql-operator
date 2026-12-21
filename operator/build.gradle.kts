@@ -66,6 +66,7 @@ dependencies {
     testImplementation("org.awaitility:awaitility")
     testImplementation(libs.assertj)
     testImplementation(libs.datafaker)
+    testCompileOnly(libs.checkerQual)
 }
 
 tasks.quarkusAppPartsBuild {

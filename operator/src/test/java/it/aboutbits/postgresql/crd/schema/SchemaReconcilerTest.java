@@ -3,6 +3,8 @@ package it.aboutbits.postgresql.crd.schema;
 import static it.aboutbits.postgresql._support.testdata.base.TestUtil.dropDatabase;
 import static it.aboutbits.postgresql.core.ReclaimPolicy.DELETE;
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.jooq.impl.DSL.currentCatalog;
+import static org.jooq.impl.DSL.name;
 
 import io.fabric8.kubernetes.client.KubernetesClient;
 import io.quarkus.test.junit.QuarkusTest;
@@ -244,6 +246,49 @@ class SchemaReconcilerTest {
         // then
         assertThat(kubernetesClient.resources(Schema.class).resource(schema).get())
                 .isNull();
+    }
+
+    @Test
+    @DisplayName("When the database name has URL characters, the Schema should be created in that database")
+    void createSchema_databaseNameWithUrlCharacters_createsSchemaInThatDatabase() {
+        // given
+        var clusterConnection = given.one().clusterConnection().returnFirst();
+
+        // pgJDBC URL-decodes the database name of the URL, and a `?` starts the parameters of the URL.
+        var databaseName = "app/db?sslmode=disable 100%+";
+
+        try (var dsl = postgreSQLContextFactory.getDSLContext(clusterConnection)) {
+            dsl.createDatabase(name(databaseName)).execute();
+        }
+
+        try {
+            // when
+            var schema = given.one()
+                    .schema()
+                    .withClusterConnectionName(clusterConnection.getMetadata().getName())
+                    .withDatabase(databaseName)
+                    .withReclaimPolicy(DELETE)
+                    .returnFirst();
+
+            // then
+            assertThat(schema.getStatus().getPhase()).isEqualTo(CRPhase.READY);
+
+            try (var dsl = postgreSQLContextFactory.getDSLContext(clusterConnection, databaseName)) {
+                assertThat(dsl.select(currentCatalog()).fetchOne(0, String.class))
+                        .isEqualTo(databaseName);
+                assertThat(schemaService.schemaExists(dsl, schema.getSpec())).isTrue();
+            }
+        } finally {
+            kubernetesClient
+                    .resources(Schema.class)
+                    .withTimeout(5, TimeUnit.SECONDS)
+                    .delete();
+
+            try (var dsl = postgreSQLContextFactory.getDSLContext(clusterConnection)) {
+                dsl.query("drop database if exists {0} with (force)", name(databaseName))
+                        .execute();
+            }
+        }
     }
 
     private Schema applySchema(Schema schema) {

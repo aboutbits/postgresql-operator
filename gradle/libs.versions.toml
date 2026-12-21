@@ -7,6 +7,7 @@ palantirJavaFormat = "2.103.0"
 
 ## Libraries ##
 jooq = "3.21.10"
+checkerQual = "3.55.1"
 jSpecify = "1.0.1"
 lombok = "1.18.48"
 # The enforced Quarkus BOM forces postgresql and scram-client on the runtime classpath, keep both in line with it
@@ -47,6 +48,13 @@ jooqPlugin = { id = "org.jooq.jooq-codegen-gradle", version.ref = "jooq" }
 # https://mvnrepository.com/artifact/org.jooq/jooq
 jooq = { group = "org.jooq", name = "jooq", version.ref = "jooq" }
 jooqMeta = { group = "org.jooq", name = "jooq-meta", version.ref = "jooq" }
+
+# Checker Framework qualifiers #
+# Only for tests that use pgJDBC's `org.postgresql` package: its package-info carries `@DefaultQualifier`, and
+# without the annotation class javac warns, which -Werror turns into an error. Keep the version of pgJDBC's POM.
+# https://github.com/typetools/checker-framework
+# https://mvnrepository.com/artifact/org.checkerframework/checker-qual
+checkerQual = { group = "org.checkerframework", name = "checker-qual", version.ref = "checkerQual" }
 
 # jSpecify #
 # https://jspecify.dev/

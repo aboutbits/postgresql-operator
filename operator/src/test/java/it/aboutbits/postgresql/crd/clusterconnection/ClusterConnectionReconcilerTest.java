@@ -110,6 +110,22 @@ class ClusterConnectionReconcilerTest {
     }
 
     @Test
+    @DisplayName("When spec.database has URL characters, status.name should show the encoded JDBC URL")
+    void databaseWithUrlCharacters_statusNameIsEncoded() {
+        // given / when
+        // The database does not exist, so the ClusterConnection goes to the error status, but the reconcile writes
+        // status.name before it connects.
+        var clusterConnection =
+                given.one().clusterConnection().withDatabase("my db?x").returnFirst();
+
+        // then
+        var spec = clusterConnection.getSpec();
+
+        assertThat(clusterConnection.getStatus().getName())
+                .startsWith("jdbc:postgresql://%s:%d/my%%20db%%3Fx".formatted(spec.getHost(), spec.getPort()));
+    }
+
+    @Test
     @DisplayName("When a ClusterConnection is created, the status should be ready")
     void createsCustomResource_andReconcilerStatusIsReady() {
         // given / when

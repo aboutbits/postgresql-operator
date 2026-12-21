@@ -52,7 +52,8 @@ public class PostgreSQLContextFactory {
 
         var spec = clusterConnection.getSpec();
 
-        var jdbcUrl = "jdbc:postgresql://%s:%d/%s".formatted(spec.getHost(), spec.getPort(), database);
+        // The parameters go into the properties, so the URL needs no query.
+        var jdbcUrl = JdbcUrl.of(spec.getHost(), spec.getPort(), database);
 
         var properties = new Properties(2 + spec.getParameters().size());
 
