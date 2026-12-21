@@ -15,4 +15,20 @@ Check that the operator runs:
 Next, connect the operator to a PostgreSQL server with a ClusterConnection:
 https://github.com/aboutbits/postgresql-operator/blob/main/docs/cluster-connection.md
 
+Then check the phase and the message of each ClusterConnection:
+
+  kubectl get clusterconnections.postgresql.aboutbits.it --all-namespaces
+
 Before an upgrade, read https://github.com/aboutbits/postgresql-operator/blob/main/UPGRADING.md
+{{- $operator := .Values.operator | default dict }}
+{{- $replicas := int ($operator.replicas | default 1) }}
+{{- if gt $replicas 1 }}
+
+WARNING: operator.replicas is {{ $replicas }}. The operator has no leader election, so all replicas reconcile the same
+resources at the same time. Set operator.replicas to 1.
+{{- end }}
+{{- if eq (($operator.strategy | default dict).type | default "Recreate") "RollingUpdate" }}
+
+WARNING: operator.strategy.type is RollingUpdate. During a rollout, the old and the new pod reconcile the same resources
+at the same time. Set operator.strategy.type to Recreate.
+{{- end }}

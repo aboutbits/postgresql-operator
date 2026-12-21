@@ -2,6 +2,7 @@ package it.aboutbits.postgresql.helm;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.awaitility.Awaitility.await;
+import static org.junit.jupiter.api.Assumptions.assumeTrue;
 
 import io.fabric8.kubernetes.api.model.ConfigBuilder;
 import io.fabric8.kubernetes.api.model.EnvVar;
@@ -707,6 +708,64 @@ class HelmTest {
     }
 
     @Test
+    @DisplayName(
+            "When the chart is installed with the default values, the notes should show the next steps and no warning")
+    void helmInstall_rendersNotesWithoutWarnings() {
+        // when
+        var notes = renderNotes("notes-default-test");
+
+        // then
+        assertThat(notes)
+                .contains("kubectl rollout status deployment/postgresql-operator")
+                .contains("kubectl get clusterconnections.postgresql.aboutbits.it --all-namespaces")
+                .contains("UPGRADING.md")
+                .doesNotContain("WARNING");
+    }
+
+    @Test
+    @DisplayName("When operator.replicas is above 1, the notes should warn about the replicas only")
+    void helmInstall_rendersNotesWithReplicasWarning() {
+        // when
+        // The operator has no leader election: more than one pod reconciles the same resources at the same time.
+        var notes = renderNotes("notes-replicas-test", "--set", "operator.replicas=2");
+
+        // then
+        assertThat(notes)
+                .contains("WARNING: operator.replicas is 2.")
+                .doesNotContain("WARNING: operator.strategy.type");
+    }
+
+    @Test
+    @DisplayName("When operator.strategy.type is RollingUpdate, the notes should warn about the strategy only")
+    void helmInstall_rendersNotesWithStrategyWarning() {
+        // when
+        // During a rolling update, the old and the new pod reconcile the same resources at the same time.
+        var notes = renderNotes("notes-strategy-test", "--set", "operator.strategy.type=RollingUpdate");
+
+        // then
+        assertThat(notes)
+                .contains("WARNING: operator.strategy.type is RollingUpdate.")
+                .doesNotContain("WARNING: operator.replicas");
+    }
+
+    @Test
+    @DisplayName("When operator.replicas is above 1 and the strategy is RollingUpdate, the notes should warn twice")
+    void helmInstall_rendersNotesWithBothWarnings() {
+        // when
+        var notes = renderNotes(
+                "notes-both-warnings-test",
+                "--set",
+                "operator.replicas=2",
+                "--set",
+                "operator.strategy.type=RollingUpdate");
+
+        // then
+        assertThat(notes)
+                .contains("WARNING: operator.replicas is 2.")
+                .contains("WARNING: operator.strategy.type is RollingUpdate.");
+    }
+
+    @Test
     @DisplayName("When operator.strategy.type is overridden, the deployment should render the configured strategy")
     void helmTemplate_rendersStrategyOverride() throws IOException {
         // given / when
@@ -1278,6 +1337,29 @@ class HelmTest {
                 .items();
     }
 
+    /// Renders the notes of the chart: `helm template` does not render `NOTES.txt`, but a client-side dry run of
+    /// `helm install` does, without a connection to a cluster.
+    ///
+    /// The dry run checks the `kubeVersion` of the chart against the Kubernetes version that Helm was built
+    /// for, and `helm install` has no `--kube-version`. Helm 3.13 is built for Kubernetes 1.28, so the test
+    /// is skipped before Helm 3.14.
+    private String renderNotes(String releaseName, String... args) {
+        assumeTrue(helmVersionIsAtLeast(3, 14), "The client-side dry run of the notes needs Helm 3.14 or later");
+
+        var command = new ArrayList<>(List.of(
+                "install", releaseName, chartArchivePath().toAbsolutePath().toString(), "--dry-run=client"));
+        command.addAll(List.of(args));
+
+        var result = runHelm(Map.of(), command.toArray(String[]::new));
+
+        assertThat(result.exitCode())
+                .withFailMessage("Helm install --dry-run failed with output:%n%s%n%s", result.stdout(), result.stderr())
+                .isZero();
+        assertThat(result.stdout()).contains("NOTES:");
+
+        return result.stdout().substring(result.stdout().indexOf("NOTES:"));
+    }
+
     private HelmResult runHelmTemplate(String releaseName, String... args) {
         var chartPath = chartArchivePath();
 
@@ -1335,6 +1417,10 @@ class HelmTest {
 
     /// Whether `helm install` and `helm upgrade` know `--take-ownership`, which came with Helm 3.17.
     private static boolean helmSupportsTakeOwnership() {
+        return helmVersionIsAtLeast(3, 17);
+    }
+
+    private static boolean helmVersionIsAtLeast(int requiredMajor, int requiredMinor) {
         var result = runHelm(Map.of(), "version", "--short");
 
         assertThat(result.exitCode())
@@ -1346,7 +1432,7 @@ class HelmTest {
         var major = Integer.parseInt(version[0]);
         var minor = Integer.parseInt(version[1]);
 
-        return major > 3 || (major == 3 && minor >= 17);
+        return major > requiredMajor || (major == requiredMajor && minor >= requiredMinor);
     }
 
     private record HelmResult(int exitCode, String stdout, String stderr) {}
