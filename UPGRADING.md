@@ -104,6 +104,13 @@ The phase and the message of a `ClusterConnection` show the result of its last c
 The operator connects again when the `ClusterConnection` changes, when the operator starts, every 60 seconds after an error, and otherwise after at most 10 hours.
 So a `READY` phase does not prove that the server is reachable now.
 
+### Trailing line breaks removed from Secret values
+
+The operator now removes trailing `\r` and `\n` from the `username` and `password` of the Secrets that `adminSecretRef` and `passwordSecretRef` reference.
+Such a line break is usually a mistake, for example from `echo` without `-n`.
+If the password of a `Role` ends with a line break, the operator sets the password without it after the upgrade, so its clients must then use the password without the line break.
+If the admin password in PostgreSQL really ends with a line break, the `ClusterConnection` can no longer log in: change that password first.
+
 ## 0.8.x to 0.9.0
 
 ### Before applying the new CRDs
