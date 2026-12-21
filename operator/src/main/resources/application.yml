@@ -114,6 +114,29 @@ quarkus:
         value: IfNotPresent
         paths:
           - (kind == Deployment).spec.template.spec.containers.(name == ${quarkus.kubernetes.name}).imagePullPolicy
+      # The security context defaults meet the restricted Pod Security Standard. The first three come from the
+      # Quarkus switches `quarkus.kubernetes.security-context.*`; `seccompProfile` and `capabilities` have no switch.
+      # Keep `RuntimeDefault` and `ALL` equal to `src/main/kubernetes/kubernetes.yml`.
+      pod-security-context-run-as-non-root:
+        property: podSecurityContext.runAsNonRoot
+        value-as-bool: ${quarkus.kubernetes.security-context.run-as-non-root}
+        description: Run the operator as a non-root user. Required by the restricted Pod Security Standard.
+      pod-security-context-seccomp-profile-type:
+        property: podSecurityContext.seccompProfile.type
+        value: RuntimeDefault
+        description: Seccomp profile of the operator Pod. The restricted Pod Security Standard requires RuntimeDefault or Localhost.
+      security-context-allow-privilege-escalation:
+        property: securityContext.allowPrivilegeEscalation
+        value-as-bool: ${quarkus.kubernetes.security-context.allow-privilege-escalation}
+        description: Allow privilege escalation in the operator container. The restricted Pod Security Standard requires false.
+      security-context-read-only-root-filesystem:
+        property: securityContext.readOnlyRootFilesystem
+        value-as-bool: ${quarkus.kubernetes.security-context.read-only-root-filesystem}
+        description: Mount the root file system of the operator container read-only. The chart adds a tmpfs on /tmp for the JVM.
+      security-context-capabilities-drop:
+        property: securityContext.capabilities.drop
+        value-as-list: ALL
+        description: Linux capabilities to drop from the operator container. The restricted Pod Security Standard requires ALL.
       resource-requests-cpu:
         property: resources.requests.cpu
         value: ${quarkus.kubernetes.resources.requests.cpu}
@@ -181,11 +204,19 @@ quarkus:
         "volumes":
           name: operator.volumes
           type: array
-          description: Additional volumes for the operator Pod, for example a Secret volume or a Secrets Store CSI volume
+          description: Additional volumes for the operator Pod, for example a Secret volume or a Secrets Store CSI volume. The chart adds its own tmp tmpfs volume, so do not use the name tmp
         "volumeMounts":
           name: operator.volumeMounts
           type: array
-          description: Additional volume mounts for the operator container
+          description: Additional volume mounts for the operator container. The chart mounts its own tmpfs on /tmp, so do not mount on /tmp
+        "podSecurityContext":
+          name: operator.podSecurityContext
+          type: object
+          description: Pod security context; the default meets the restricted Pod Security Standard
+        "securityContext":
+          name: operator.securityContext
+          type: object
+          description: Container security context; the default meets the restricted Pod Security Standard and makes the root file system read-only
     expressions:
       # `quarkus-helm` copies only `_`-prefixed files under `src/main/helm/templates/` verbatim (which Helm
       # evaluates only when included) and generates `values.schema.json` without `additionalProperties: false`,
@@ -217,20 +248,40 @@ quarkus:
       image-pull-secrets:
         expression: "{{- toYaml (.Values.operator.imagePullSecrets | default list) | nindent 8 }}"
         path: (kind == Deployment).spec.template.spec.imagePullSecrets
+      # The `tmp` volume and mount (see `quarkus.kubernetes.mounts`) come before the user's own volumes and mounts.
+      # Keep `medium: Memory` equal to `src/main/kubernetes/kubernetes.yml`.
       volumes:
-        expression: "{{- toYaml (.Values.operator.volumes | default list) | nindent 8 }}"
+        expression: '{{- toYaml (prepend (.Values.operator.volumes | default list) (dict "name" "tmp" "emptyDir" (dict "medium" "Memory"))) | nindent 8 }}'
         path: (kind == Deployment).spec.template.spec.volumes
+      pod-security-context:
+        expression: "{{- toYaml (.Values.operator.podSecurityContext | default dict) | nindent 8 }}"
+        path: (kind == Deployment).spec.template.spec.securityContext
       resources:
         expression: "{{- toYaml (.Values.operator.resources | default dict) | nindent 12 }}"
         path: (kind == Deployment).spec.template.spec.containers.(name == ${quarkus.kubernetes.name}).resources
       volume-mounts:
-        expression: "{{- toYaml (.Values.operator.volumeMounts | default list) | nindent 12 }}"
+        expression: '{{- toYaml (prepend (.Values.operator.volumeMounts | default list) (dict "name" "tmp" "mountPath" "${quarkus.kubernetes.mounts.tmp.path}")) | nindent 12 }}'
         path: (kind == Deployment).spec.template.spec.containers.(name == ${quarkus.kubernetes.name}).volumeMounts
+      security-context:
+        expression: "{{- toYaml (.Values.operator.securityContext | default dict) | nindent 12 }}"
+        path: (kind == Deployment).spec.template.spec.containers.(name == ${quarkus.kubernetes.name}).securityContext
       password-fingerprint-secret-resource-names:
         expression: "{{ .Values.operator.envs.POSTGRESQL_OPERATOR_PASSWORD_FINGERPRINT_SECRET_NAME | quote }}"
         path: (kind == Role && metadata.name == postgresql-operator-password-fingerprint-key).rules.(verbs[0] == get).resourceNames[0]
   kubernetes:
     name: postgresql-operator
+    # The image runs as the non-root user 185. `seccompProfile` and `capabilities` have no Quarkus switch, so the
+    # Helm values `operator.podSecurityContext` and `operator.securityContext` add them for the restricted Pod
+    # Security Standard. The Helm chart replaces both objects with these values.
+    security-context:
+      run-as-non-root: true
+      allow-privilege-escalation: false
+      read-only-root-filesystem: true
+    # The root file system is read-only, so the JVM (`hsperfdata`) and Vert.x (file cache) write to `/tmp`. The
+    # volume is a tmpfs, declared in `src/main/kubernetes/kubernetes.yml`, because `empty-dir-volumes` has no medium.
+    mounts:
+      tmp:
+        path: /tmp
     version: ${quarkus.application.version}
     add-version-to-label-selectors: false
     image-pull-policy: IfNotPresent
