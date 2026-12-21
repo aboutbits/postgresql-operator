@@ -76,7 +76,7 @@ public class GrantReconciler extends BaseReconciler<Grant, CRStatus> implements 
             setErrorPhase(
                     resource,
                     status,
-                    "Grant contains invalid privileges for the specified objectType. [resource=%s/%s, objectType=%s, invalidPrivileges=%s, allowedPrivilegesForObjectType=%s]"
+                    "Grant contains invalid privileges for the specified objectType. [resource=%s/%s, spec.objectType=%s, invalidPrivileges=%s, allowedPrivileges=%s]"
                             .formatted(namespace, name, objectType, invalid, objectType.privileges()));
 
             return UpdateControl.patchStatus(resource);
@@ -84,10 +84,11 @@ public class GrantReconciler extends BaseReconciler<Grant, CRStatus> implements 
 
         if (clusterConnectionOptional.isEmpty()) {
             status.updatePhase(CRPhase.PENDING)
-                    .setMessage("The specified ClusterConnection does not exist or is not ready yet [resource=%s/%s]"
-                            .formatted(
-                                    getResourceNamespaceOrOwn(resource, clusterRef.getNamespace()),
-                                    clusterRef.getName()));
+                    .setMessage(
+                            "The specified ClusterConnection does not exist or is not ready yet [spec.clusterRef=%s/%s]"
+                                    .formatted(
+                                            getResourceNamespaceOrOwn(resource, clusterRef.getNamespace()),
+                                            clusterRef.getName()));
 
             return UpdateControl.patchStatus(resource).rescheduleAfter(Duration.ofSeconds(60));
         }
@@ -134,8 +135,11 @@ public class GrantReconciler extends BaseReconciler<Grant, CRStatus> implements 
         var clusterConnectionOptional = getReferencedClusterConnection(kubernetesClient, resource, clusterRef);
 
         if (clusterConnectionOptional.isEmpty()) {
-            status.setMessage("The specified ClusterConnection no longer exists or is not ready yet [resource=%s/%s]"
-                    .formatted(getResourceNamespaceOrOwn(resource, clusterRef.getNamespace()), clusterRef.getName()));
+            status.setMessage(
+                    "The specified ClusterConnection no longer exists or is not ready yet [spec.clusterRef=%s/%s]"
+                            .formatted(
+                                    getResourceNamespaceOrOwn(resource, clusterRef.getNamespace()),
+                                    clusterRef.getName()));
 
             context.getClient().resource(resource).patchStatus();
 

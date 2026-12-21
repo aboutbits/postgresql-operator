@@ -216,7 +216,7 @@ class ExtensionReconcilerTest {
             assertThat(extension.getStatus().getPhase()).isEqualTo(CRPhase.ERROR);
             assertThat(extension.getStatus().getMessage())
                     .contains("The extension requires the listed extensions, which are not installed.")
-                    .contains("[extension=earthdistance, ")
+                    .contains(", spec.name=earthdistance]")
                     .contains("Create an Extension resource for each of them, or set spec.createCascade to true")
                     .contains("• cube");
 
@@ -262,7 +262,7 @@ class ExtensionReconcilerTest {
             assertThat(extension.getStatus().getPhase()).isEqualTo(CRPhase.ERROR);
             assertThat(extension.getStatus().getMessage())
                     .startsWith("The extension is not available on the server.")
-                    .contains("[extension=does_not_exist, ");
+                    .contains(", spec.name=does_not_exist]");
         }
 
         @Test
@@ -283,8 +283,8 @@ class ExtensionReconcilerTest {
             // then
             assertThat(extension.getStatus().getPhase()).isEqualTo(CRPhase.ERROR);
             assertThat(extension.getStatus().getMessage())
-                    .startsWith(
-                            "The version is not available on the server [extension=hstore, version=9.9, availableVersions=1.4, 1.5, 1.6, 1.7, 1.8, ");
+                    .startsWith("The version is not available on the server [resource=")
+                    .contains(", spec.name=hstore, requestedVersion=9.9, availableVersions=1.4, 1.5, 1.6, 1.7, 1.8");
 
             assertThat(fetchInstalledExtension(testDatabase, "hstore")).isEmpty();
         }
@@ -338,7 +338,8 @@ class ExtensionReconcilerTest {
 
             assertThat(extension.getStatus().getPhase()).isEqualTo(CRPhase.ERROR);
             assertThat(extension.getStatus().getMessage())
-                    .startsWith("The database does not exist [database=%s, ".formatted(databaseName));
+                    .startsWith("The database does not exist [resource=")
+                    .endsWith(", spec.database=%s]".formatted(databaseName));
 
             // when
             given.one()
@@ -377,7 +378,8 @@ class ExtensionReconcilerTest {
             assertThat(status.getDefaultVersion()).isEqualTo("1.8");
             assertThat(status.getMessage())
                     .startsWith(
-                            "The default version differs from the installed version. Set spec.version, or update the extension by hand if it needs a new session for the update [defaultVersion=1.8, installedVersion=1.4, ");
+                            "The default version differs from the installed version. Set spec.version, or update the extension by hand if it needs a new session for the update [resource=")
+                    .endsWith(", installedVersion=1.4, defaultVersion=1.8]");
         }
 
         @Test
@@ -465,8 +467,8 @@ class ExtensionReconcilerTest {
             // then
             assertThat(updatedExtension.getStatus().getPhase()).isEqualTo(CRPhase.ERROR);
             assertThat(updatedExtension.getStatus().getMessage())
-                    .startsWith("The database does not exist [database=%s, "
-                            .formatted(database.getSpec().getName()));
+                    .startsWith("The database does not exist [resource=")
+                    .endsWith(", spec.database=%s]".formatted(database.getSpec().getName()));
             assertThat(updatedExtension.getStatus().getSchema()).isNull();
             assertThat(updatedExtension.getStatus().getInstalledVersion()).isNull();
             assertThat(updatedExtension.getStatus().getDefaultVersion()).isNull();
@@ -553,7 +555,7 @@ class ExtensionReconcilerTest {
             assertThat(extension.getStatus().getPhase()).isEqualTo(CRPhase.ERROR);
             assertThat(extension.getStatus().getMessage())
                     .startsWith("The control file of the extension fixes its schema.")
-                    .contains("[extension=plpgsql, schema=public, fixedSchema=pg_catalog, ");
+                    .contains(", spec.name=plpgsql, spec.schema=public, fixedSchema=pg_catalog]");
             assertThat(fetchInstalledExtension(testDatabase, "plpgsql")).isEmpty();
         }
 
@@ -707,7 +709,8 @@ class ExtensionReconcilerTest {
             assertThat(status.getDefaultVersion()).isEqualTo("1.8");
             assertThat(status.getMessage())
                     .startsWith(
-                            "The default version differs from the installed version. Set spec.version, or update the extension by hand if it needs a new session for the update [defaultVersion=1.8, installedVersion=1.4, ");
+                            "The default version differs from the installed version. Set spec.version, or update the extension by hand if it needs a new session for the update [resource=")
+                    .endsWith(", installedVersion=1.4, defaultVersion=1.8]");
         }
 
         @Test
@@ -733,7 +736,7 @@ class ExtensionReconcilerTest {
             assertThat(updatedExtension.getStatus().getPhase()).isEqualTo(CRPhase.ERROR);
             assertThat(updatedExtension.getStatus().getMessage())
                     .startsWith("The extension has no update path between the versions on the server.")
-                    .contains("[extension=hstore, installedVersion=1.8, version=1.4, ");
+                    .contains(", spec.name=hstore, installedVersion=1.8, spec.version=1.4]");
             assertThat(fetchInstalledExtension(testDatabase, "hstore"))
                     .map(ExtensionService.InstalledExtension::version)
                     .contains("1.8");
@@ -782,7 +785,8 @@ class ExtensionReconcilerTest {
             // then
             assertThat(updatedExtension.getStatus().getPhase()).isEqualTo(CRPhase.ERROR);
             assertThat(updatedExtension.getStatus().getMessage())
-                    .startsWith("The version is not available on the server [extension=hstore, version=9.9, ");
+                    .startsWith("The version is not available on the server [resource=")
+                    .contains(", spec.name=hstore, requestedVersion=9.9, ");
             assertThat(fetchInstalledExtension(testDatabase, "hstore"))
                     .map(ExtensionService.InstalledExtension::version)
                     .contains("1.8");
@@ -846,7 +850,7 @@ class ExtensionReconcilerTest {
             assertThat(updatedExtension.getStatus().getMessage())
                     .startsWith(
                             "The extension cannot move to the new schema, as its control file does not allow a move.")
-                    .contains("[extension=xml2, schema=public, newSchema=extensions, ");
+                    .contains(", spec.name=xml2, installedSchema=public, spec.schema=extensions]");
             assertThat(fetchInstalledExtension(testDatabase, "xml2"))
                     .map(ExtensionService.InstalledExtension::schema)
                     .contains("public");
@@ -873,7 +877,7 @@ class ExtensionReconcilerTest {
             assertThat(extension.getStatus().getMessage())
                     .startsWith(
                             "The extension cannot move to the new schema, as its control file does not allow a move.")
-                    .contains("[extension=plpgsql, schema=pg_catalog, newSchema=public, ");
+                    .contains(", spec.name=plpgsql, installedSchema=pg_catalog, spec.schema=public]");
         }
 
         @Test
@@ -1202,9 +1206,19 @@ class ExtensionReconcilerTest {
                     .returnFirst();
 
             // when
-            deleteAndWaitUntilGone(extension);
+            try (var logCapture = new LogCapture(ExtensionReconciler.class)) {
+                deleteAndWaitUntilGone(extension);
 
-            // then
+                // then
+                assertThat(logCapture.records())
+                        .anyMatch(r -> mentions(
+                                r,
+                                "Deleting Extension [resource=%s/%s, spec.name=hstore, spec.reclaimPolicy=Retain, status.phase=READY]"
+                                        .formatted(
+                                                extension.getMetadata().getNamespace(),
+                                                extension.getMetadata().getName())));
+            }
+
             assertThat(fetchInstalledExtension(testDatabase, "hstore")).isPresent();
         }
 
@@ -1222,9 +1236,19 @@ class ExtensionReconcilerTest {
                     .returnFirst();
 
             // when
-            deleteAndWaitUntilGone(extension);
+            try (var logCapture = new LogCapture(ExtensionReconciler.class)) {
+                deleteAndWaitUntilGone(extension);
 
-            // then
+                // then
+                assertThat(logCapture.records())
+                        .anyMatch(r -> mentions(
+                                r,
+                                "Deleting Extension [resource=%s/%s, spec.name=hstore, spec.reclaimPolicy=Delete, status.phase=READY]"
+                                        .formatted(
+                                                extension.getMetadata().getNamespace(),
+                                                extension.getMetadata().getName())));
+            }
+
             assertThat(fetchInstalledExtension(testDatabase, "hstore")).isEmpty();
         }
 

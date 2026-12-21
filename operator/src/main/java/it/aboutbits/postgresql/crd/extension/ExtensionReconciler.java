@@ -57,10 +57,11 @@ public class ExtensionReconciler extends BaseReconciler<Extension, ExtensionStat
 
         if (clusterConnectionOptional.isEmpty()) {
             status.updatePhase(CRPhase.PENDING)
-                    .setMessage("The specified ClusterConnection does not exist or is not ready yet [resource=%s/%s]"
-                            .formatted(
-                                    getResourceNamespaceOrOwn(resource, clusterRef.getNamespace()),
-                                    clusterRef.getName()));
+                    .setMessage(
+                            "The specified ClusterConnection does not exist or is not ready yet [spec.clusterRef=%s/%s]"
+                                    .formatted(
+                                            getResourceNamespaceOrOwn(resource, clusterRef.getNamespace()),
+                                            clusterRef.getName()));
 
             return UpdateControl.patchStatus(resource).rescheduleAfter(Duration.ofSeconds(60));
         }
@@ -100,8 +101,8 @@ public class ExtensionReconciler extends BaseReconciler<Extension, ExtensionStat
         // Without a version in the spec, the extension keeps its installed version, so only show the other one
         if (spec.getVersion() == null && defaultVersion != null && !defaultVersion.equals(installedVersion)) {
             message =
-                    "The default version differs from the installed version. Set spec.version, or update the extension by hand if it needs a new session for the update [defaultVersion=%s, installedVersion=%s, resource=%s/%s]"
-                            .formatted(defaultVersion, installedVersion, namespace, name);
+                    "The default version differs from the installed version. Set spec.version, or update the extension by hand if it needs a new session for the update [resource=%s/%s, installedVersion=%s, defaultVersion=%s]"
+                            .formatted(namespace, name, installedVersion, defaultVersion);
         }
 
         status.updatePhase(CRPhase.READY).setMessage(message);
@@ -118,11 +119,11 @@ public class ExtensionReconciler extends BaseReconciler<Extension, ExtensionStat
         var name = resource.getMetadata().getName();
 
         log.info(
-                "{}ing Extension [resource={}/{}, spec.name={}, status.phase={}]",
-                spec.getReclaimPolicy().toValue(),
+                "Deleting Extension [resource={}/{}, spec.name={}, spec.reclaimPolicy={}, status.phase={}]",
                 namespace,
                 name,
                 spec.getName(),
+                spec.getReclaimPolicy().toValue(),
                 status.getPhase());
 
         if (status.getPhase() != CRPhase.DELETING) {
@@ -146,8 +147,11 @@ public class ExtensionReconciler extends BaseReconciler<Extension, ExtensionStat
         var clusterConnectionOptional = getReferencedClusterConnection(kubernetesClient, resource, clusterRef);
 
         if (clusterConnectionOptional.isEmpty()) {
-            status.setMessage("The specified ClusterConnection no longer exists or is not ready yet [resource=%s/%s]"
-                    .formatted(getResourceNamespaceOrOwn(resource, clusterRef.getNamespace()), clusterRef.getName()));
+            status.setMessage(
+                    "The specified ClusterConnection no longer exists or is not ready yet [spec.clusterRef=%s/%s]"
+                            .formatted(
+                                    getResourceNamespaceOrOwn(resource, clusterRef.getNamespace()),
+                                    clusterRef.getName()));
 
             context.getClient().resource(resource).patchStatus();
 
@@ -241,7 +245,7 @@ public class ExtensionReconciler extends BaseReconciler<Extension, ExtensionStat
 
         if (installedExtension.isPresent() && status.getInstalledVersion() == null) {
             log.info(
-                    "Adopting Extension [resource={}/{}, schema={}, version={}]",
+                    "Adopting Extension [resource={}/{}, installedSchema={}, installedVersion={}]",
                     namespace,
                     name,
                     installedExtension.get().schema(),
@@ -254,8 +258,8 @@ public class ExtensionReconciler extends BaseReconciler<Extension, ExtensionStat
         if (installedExtension.isEmpty()) {
             if (availableExtension.isEmpty()) {
                 throw new ExtensionNotReconcilableException(
-                        "The extension is not available on the server. Install its package on the PostgreSQL server [extension=%s, resource=%s/%s]"
-                                .formatted(extensionName, namespace, name));
+                        "The extension is not available on the server. Install its package on the PostgreSQL server [resource=%s/%s, spec.name=%s]"
+                                .formatted(namespace, name, extensionName));
             }
 
             createExtension(tx, resource, availableExtension.get().defaultVersion());
@@ -271,8 +275,8 @@ public class ExtensionReconciler extends BaseReconciler<Extension, ExtensionStat
         // With CASCADE, PostgreSQL ignores the schema for an extension whose control file fixes one, without an error
         if (expectedSchema != null && !expectedSchema.equals(reconciledExtension.schema())) {
             throw new ExtensionNotReconcilableException(
-                    "The control file of the extension fixes its schema. Remove spec.schema or set it to the fixed schema [extension=%s, schema=%s, fixedSchema=%s, resource=%s/%s]"
-                            .formatted(extensionName, expectedSchema, reconciledExtension.schema(), namespace, name));
+                    "The control file of the extension fixes its schema. Remove spec.schema or set it to the fixed schema [resource=%s/%s, spec.name=%s, spec.schema=%s, fixedSchema=%s]"
+                            .formatted(namespace, name, extensionName, expectedSchema, reconciledExtension.schema()));
         }
 
         return reconciledExtension;
@@ -337,8 +341,8 @@ public class ExtensionReconciler extends BaseReconciler<Extension, ExtensionStat
 
         if (!extensionService.hasUpdatePath(tx, extensionName, installedExtension.version(), expectedVersion)) {
             throw new ExtensionNotReconcilableException(
-                    "The extension has no update path between the versions on the server. PostgreSQL can update an extension only along the update scripts of its package [extension=%s, installedVersion=%s, version=%s, resource=%s/%s]"
-                            .formatted(extensionName, installedExtension.version(), expectedVersion, namespace, name));
+                    "The extension has no update path between the versions on the server. PostgreSQL can update an extension only along the update scripts of its package [resource=%s/%s, spec.name=%s, installedVersion=%s, spec.version=%s]"
+                            .formatted(namespace, name, extensionName, installedExtension.version(), expectedVersion));
         }
 
         // ALTER EXTENSION ... UPDATE has no CASCADE, so a new required extension must be installed first
@@ -346,7 +350,7 @@ public class ExtensionReconciler extends BaseReconciler<Extension, ExtensionStat
                 tx, resource, availableVersion, "Create an Extension resource for each of them before the update");
 
         log.info(
-                "Updating Extension version [resource={}/{}, previousVersion={}, newVersion={}]",
+                "Updating Extension version [resource={}/{}, installedVersion={}, spec.version={}]",
                 namespace,
                 name,
                 installedExtension.version(),
@@ -365,12 +369,12 @@ public class ExtensionReconciler extends BaseReconciler<Extension, ExtensionStat
 
         if (!currentExtension.relocatable()) {
             throw new ExtensionNotReconcilableException(
-                    "The extension cannot move to the new schema, as its control file does not allow a move. Remove spec.schema or set it to the current schema. A drop and a new create can move it only when its control file does not fix the schema [extension=%s, schema=%s, newSchema=%s, resource=%s/%s]"
-                            .formatted(extensionName, currentExtension.schema(), expectedSchema, namespace, name));
+                    "The extension cannot move to the new schema, as its control file does not allow a move. Remove spec.schema or set it to the current schema. A drop and a new create can move it only when its control file does not fix the schema [resource=%s/%s, spec.name=%s, installedSchema=%s, spec.schema=%s]"
+                            .formatted(namespace, name, extensionName, currentExtension.schema(), expectedSchema));
         }
 
         log.info(
-                "Changing Extension schema [resource={}/{}, previousSchema={}, newSchema={}]",
+                "Changing Extension schema [resource={}/{}, installedSchema={}, spec.schema={}]",
                 namespace,
                 name,
                 currentExtension.schema(),
@@ -388,12 +392,12 @@ public class ExtensionReconciler extends BaseReconciler<Extension, ExtensionStat
         }
 
         throw new ExtensionNotReconcilableException(
-                "The extension requires the listed extensions, which are not installed. %s [extension=%s, resource=%s/%s]%n  • %s"
+                "The extension requires the listed extensions, which are not installed. %s [resource=%s/%s, spec.name=%s]%n  • %s"
                         .formatted(
                                 fix,
-                                resource.getSpec().getName(),
                                 resource.getMetadata().getNamespace(),
                                 resource.getMetadata().getName(),
+                                resource.getSpec().getName(),
                                 String.join("\n  • ", notInstalledExtensions)));
     }
 
@@ -404,13 +408,14 @@ public class ExtensionReconciler extends BaseReconciler<Extension, ExtensionStat
         return extensionService
                 .fetchAvailableVersion(tx, extensionName, version)
                 .orElseThrow(() -> new ExtensionNotReconcilableException(
-                        "The version is not available on the server [extension=%s, version=%s, availableVersions=%s, resource=%s/%s]"
+                        "The version is not available on the server [resource=%s/%s, spec.name=%s, requestedVersion=%s, availableVersions=%s]"
                                 .formatted(
+                                        resource.getMetadata().getNamespace(),
+                                        resource.getMetadata().getName(),
                                         extensionName,
                                         version,
-                                        String.join(", ", extensionService.fetchAvailableVersions(tx, extensionName)),
-                                        resource.getMetadata().getNamespace(),
-                                        resource.getMetadata().getName())));
+                                        String.join(
+                                                ", ", extensionService.fetchAvailableVersions(tx, extensionName)))));
     }
 
     /// An error that the user must fix, so that the transaction rolls back all statements of this pass, and the

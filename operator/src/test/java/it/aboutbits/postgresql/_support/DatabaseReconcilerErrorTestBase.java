@@ -93,8 +93,8 @@ public abstract class DatabaseReconcilerErrorTestBase<
             assertThat(updateControl.getScheduleDelay()).contains(RETRY_DELAY.toMillis());
             assertThat(resource.getStatus().getPhase()).isEqualTo(CRPhase.ERROR);
             assertThat(resource.getStatus().getMessage())
-                    .isEqualTo("The database does not exist [database=%s, resource=%s/%s]"
-                            .formatted(DATABASE, NAMESPACE, resourceName()));
+                    .isEqualTo("The database does not exist [resource=%s/%s, spec.database=%s]"
+                            .formatted(NAMESPACE, resourceName(), DATABASE));
             assertWarningLogged(logCapture);
         }
     }

@@ -46,10 +46,11 @@ public class DatabaseReconciler extends BaseReconciler<Database, CRStatus>
 
         if (clusterConnectionOptional.isEmpty()) {
             status.updatePhase(CRPhase.PENDING)
-                    .setMessage("The specified ClusterConnection does not exist or is not ready yet [resource=%s/%s]"
-                            .formatted(
-                                    getResourceNamespaceOrOwn(resource, clusterRef.getNamespace()),
-                                    clusterRef.getName()));
+                    .setMessage(
+                            "The specified ClusterConnection does not exist or is not ready yet [spec.clusterRef=%s/%s]"
+                                    .formatted(
+                                            getResourceNamespaceOrOwn(resource, clusterRef.getNamespace()),
+                                            clusterRef.getName()));
 
             return UpdateControl.patchStatus(resource).rescheduleAfter(Duration.ofSeconds(60));
         }
@@ -77,11 +78,11 @@ public class DatabaseReconciler extends BaseReconciler<Database, CRStatus>
         var name = resource.getMetadata().getName();
 
         log.info(
-                "{}ing Database [resource={}/{}, spec.name={}, status.phase={}]",
-                spec.getReclaimPolicy().toValue(),
+                "Deleting Database [resource={}/{}, spec.name={}, spec.reclaimPolicy={}, status.phase={}]",
                 namespace,
                 name,
                 spec.getName(),
+                spec.getReclaimPolicy().toValue(),
                 status.getPhase());
 
         if (status.getPhase() != CRPhase.DELETING) {
@@ -106,8 +107,11 @@ public class DatabaseReconciler extends BaseReconciler<Database, CRStatus>
         var clusterConnectionOptional = getReferencedClusterConnection(kubernetesClient, resource, clusterRef);
 
         if (clusterConnectionOptional.isEmpty()) {
-            status.setMessage("The specified ClusterConnection no longer exists or is not ready yet [resource=%s/%s]"
-                    .formatted(getResourceNamespaceOrOwn(resource, clusterRef.getNamespace()), clusterRef.getName()));
+            status.setMessage(
+                    "The specified ClusterConnection no longer exists or is not ready yet [spec.clusterRef=%s/%s]"
+                            .formatted(
+                                    getResourceNamespaceOrOwn(resource, clusterRef.getNamespace()),
+                                    clusterRef.getName()));
 
             context.getClient().resource(resource).patchStatus();
 
@@ -173,7 +177,7 @@ public class DatabaseReconciler extends BaseReconciler<Database, CRStatus>
         databaseService.changeDatabaseOwner(dsl, spec);
 
         status.updatePhase(CRPhase.READY)
-                .setMessage("Database owner changed [previousOwner=%s, newOwner=%s]"
+                .setMessage("Database owner changed [previousOwner=%s, spec.owner=%s]"
                         .formatted(currentOwner, expectedOwner));
 
         return UpdateControl.patchStatus(resource);

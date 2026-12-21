@@ -280,7 +280,9 @@ class KubernetesServiceTest {
             assertThatThrownBy(() ->
                             service.getSecretRefCredentials(client, secretRef("my-ns", "my-secret"), "default-ns"))
                     .isInstanceOf(IllegalArgumentException.class)
-                    .hasMessageContaining("wrong type");
+                    .hasMessageContaining("wrong type")
+                    .hasMessageContaining(
+                            "[secret=my-ns/my-secret, actualType=Opaque, expectedType=kubernetes.io/basic-auth]");
         }
 
         @Test

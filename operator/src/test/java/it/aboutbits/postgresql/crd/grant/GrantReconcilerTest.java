@@ -336,7 +336,10 @@ class GrantReconcilerTest {
                             .contains("[resource=%s/%s,"
                                     .formatted(
                                             grant.getMetadata().getNamespace(),
-                                            grant.getMetadata().getName()));
+                                            grant.getMetadata().getName()))
+                            .contains(", spec.objectType=")
+                            .contains(", invalidPrivileges=")
+                            .contains(", allowedPrivileges=");
                 });
             }
 
@@ -5290,11 +5293,11 @@ class GrantReconcilerTest {
         // then
         assertThat(grant.getStatus().getPhase()).isEqualTo(CRPhase.ERROR);
         assertThat(grant.getStatus().getMessage())
-                .isEqualTo("The database does not exist [database=%s, resource=%s/%s]"
+                .isEqualTo("The database does not exist [resource=%s/%s, spec.database=%s]"
                         .formatted(
-                                databaseName,
                                 grant.getMetadata().getNamespace(),
-                                grant.getMetadata().getName()));
+                                grant.getMetadata().getName(),
+                                databaseName));
 
         // when: the database is created, and a spec change triggers the next reconcile
         given.one()

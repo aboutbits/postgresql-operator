@@ -1,5 +1,6 @@
 package it.aboutbits.postgresql.crd.schema;
 
+import static it.aboutbits.postgresql._support.LogCapture.mentions;
 import static it.aboutbits.postgresql._support.testdata.base.TestUtil.breakClusterConnection;
 import static it.aboutbits.postgresql._support.testdata.base.TestUtil.dropDatabase;
 import static it.aboutbits.postgresql._support.testdata.base.TestUtil.restoreClusterConnection;
@@ -11,6 +12,7 @@ import static org.jooq.impl.DSL.name;
 
 import io.fabric8.kubernetes.client.KubernetesClient;
 import io.quarkus.test.junit.QuarkusTest;
+import it.aboutbits.postgresql._support.LogCapture;
 import it.aboutbits.postgresql._support.testdata.base.TestUtil;
 import it.aboutbits.postgresql._support.testdata.persisted.Given;
 import it.aboutbits.postgresql.core.CRPhase;
@@ -193,11 +195,11 @@ class SchemaReconcilerTest {
         // then
         assertThat(schema.getStatus().getPhase()).isEqualTo(CRPhase.ERROR);
         assertThat(schema.getStatus().getMessage())
-                .isEqualTo("The database does not exist [database=%s, resource=%s/%s]"
+                .isEqualTo("The database does not exist [resource=%s/%s, spec.database=%s]"
                         .formatted(
-                                databaseName,
                                 schema.getMetadata().getNamespace(),
-                                schema.getMetadata().getName()));
+                                schema.getMetadata().getName(),
+                                databaseName));
 
         // when: the database is created, and a spec change that needs no SQL statement triggers the next reconcile
         given.one()
@@ -240,13 +242,24 @@ class SchemaReconcilerTest {
         dropDatabase(kubernetesClient, database);
 
         // when
-        kubernetesClient
-                .resources(Schema.class)
-                .resource(schema)
-                .withTimeout(5, TimeUnit.SECONDS)
-                .delete();
+        try (var logCapture = new LogCapture(SchemaReconciler.class)) {
+            kubernetesClient
+                    .resources(Schema.class)
+                    .resource(schema)
+                    .withTimeout(5, TimeUnit.SECONDS)
+                    .delete();
 
-        // then
+            // then
+            assertThat(logCapture.records())
+                    .anyMatch(r -> mentions(
+                            r,
+                            "Deleting Schema [resource=%s/%s, spec.name=%s, spec.reclaimPolicy=Delete, status.phase=READY]"
+                                    .formatted(
+                                            schema.getMetadata().getNamespace(),
+                                            schema.getMetadata().getName(),
+                                            schema.getSpec().getName())));
+        }
+
         assertThat(kubernetesClient.resources(Schema.class).resource(schema).get())
                 .isNull();
     }
