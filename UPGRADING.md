@@ -92,37 +92,9 @@ The patch makes `kubectl-patch` a co-owner of `spec.strategy.type`, so pass `--f
 
 ### Database names encoded in the JDBC URL
 
-The operator now URL-encodes the database name in the JDBC URL of each connection.
-Up to `0.9.x`, the operator put the name into the URL as it was, so a name with `/`, `?` or a `%` without two hex digits gave no connection, and a `?` could add a connection parameter.
-pgJDBC also URL-decoded the name: a `+` became a space, and `%XX` became the character it encodes.
-
-A resource is affected only when its `spec.database` used this decode, for example `my+db` for the database `my db`, or `my%5Fdb` for `my_db`, or when it has a `?`, for example `app?sslmode=require` for the database `app`.
-Find such resources before the upgrade:
-
-```shell
-kubectl get clusterconnections.postgresql.aboutbits.it,schemas.postgresql.aboutbits.it,grants.postgresql.aboutbits.it,defaultprivileges.postgresql.aboutbits.it,extensions.postgresql.aboutbits.it --all-namespaces \
-  -o custom-columns=KIND:.kind,NAMESPACE:.metadata.namespace,NAME:.metadata.name,DATABASE:.spec.database | grep -E '[+%?]'
-```
-
-For each affected name, check on its PostgreSQL server that no database has the old name as its literal name, for example with `select datname from pg_database where datname = 'my+db';`.
-If one exists, the upgraded operator connects to that database, and a later delete drops or revokes there.
-So before the upgrade, make sure that no database has the literal old name, for example by renaming the database `my+db`.
-
-After the upgrade, the operator reads `spec.database` as the real name, so an affected `Schema`, `Grant`, `DefaultPrivilege` or `Extension` goes to the error status with `The database does not exist [database=my+db, …]`.
-
-- **`ClusterConnection`:** the status shows the PostgreSQL error that the database does not exist, not the message above.
-  As long as a `ClusterConnection` cannot connect, the readiness check of the operator fails, so `helm upgrade --wait` waits until its timeout, and `helm upgrade --atomic` rolls the upgrade back.
-  The resources that reference the `ClusterConnection` wait as `PENDING`, and most of their deletes wait too.
-  Change `spec.database` to the real name.
-  If the old name had a `?` part, such as `app?sslmode=require`, move its settings to `spec.parameters`.
-  `spec.parameters` applies to every connection of the `ClusterConnection`. When it already sets the same parameter, keep its value, because the `?` part applied only to the connection to `spec.database`.
-  When the real name has no `+`, `%`, `?` or `/`, change it before the upgrade instead: `0.9.x` reads such a name as it is.
-- **`Schema`, `Grant`, `DefaultPrivilege` and `Extension`:** do this after the upgrade, not before: the `0.9.x` operator still reaches the database, so a delete then drops the schema or the extension, or revokes the privileges.
-  `spec.database` is immutable, so delete the resource and create it again with the real name.
-  The operator finds no database with the old name, so the delete changes nothing in PostgreSQL, also with `reclaimPolicy: Delete`.
-  The new resource then finds the existing schema, privileges or extension.
-
-The `NAME` column of `kubectl get clusterconnections` shows the encoded URL, for example `jdbc:postgresql://db:5432/my%20db`.
+The operator now URL-encodes `spec.database` in the JDBC URL, so every name means the database with exactly that name.
+This only changes a `spec.database` with a `+`, `%` or `?`: up to `0.9.x`, pgJDBC read `+` as a space and `%XX` as the encoded character, and cut the name at the `?`.
+If a resource has such a name, set it to the real database name after the upgrade: edit `spec.database` of a `ClusterConnection` first, then delete a `Schema`, `Grant`, `DefaultPrivilege` or `Extension` and create it again, because their `spec.database` is immutable.
 
 ## 0.8.x to 0.9.0
 
