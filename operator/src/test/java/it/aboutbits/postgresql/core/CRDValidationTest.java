@@ -16,6 +16,8 @@ import io.fabric8.kubernetes.client.dsl.base.PatchType;
 import io.quarkus.test.junit.QuarkusTest;
 import it.aboutbits.postgresql._support.testdata.base.TestUtil;
 import it.aboutbits.postgresql._support.testdata.persisted.Given;
+import it.aboutbits.postgresql.crd.clusterconnection.ClusterConnection;
+import it.aboutbits.postgresql.crd.clusterconnection.ClusterConnectionSpec;
 import it.aboutbits.postgresql.crd.database.Database;
 import it.aboutbits.postgresql.crd.database.DatabaseSpec;
 import it.aboutbits.postgresql.crd.role.Role;
@@ -27,6 +29,7 @@ import java.util.Objects;
 import java.util.stream.Collectors;
 import lombok.RequiredArgsConstructor;
 import org.jspecify.annotations.NullMarked;
+import org.jspecify.annotations.Nullable;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
@@ -116,6 +119,79 @@ class CRDValidationTest {
                         }))
                 .isInstanceOf(KubernetesClientException.class)
                 .hasMessageContaining("The Database clusterRef is immutable");
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"example.com-tls", "1password", "a.b.c"})
+    @DisplayName("A Secret name that is a DNS subdomain should be accepted in a reference")
+    void referenceWithDnsSubdomainName_isAccepted(String secretName) {
+        // given
+        var connection = clusterConnectionWithAdminSecret(secretName, "1password");
+
+        // when / then
+        assertThat(kubernetesClient
+                        .resources(ClusterConnection.class)
+                        .resource(connection)
+                        .dryRun()
+                        .create())
+                .isNotNull();
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"Example", "under_score", "-leading", "trailing-", "a..b"})
+    @DisplayName("A name that is not a DNS subdomain should be rejected in a reference")
+    void referenceWithInvalidName_isRejected(String secretName) {
+        // given
+        var connection = clusterConnectionWithAdminSecret(secretName, null);
+
+        // when / then
+        assertThatThrownBy(() -> kubernetesClient
+                        .resources(ClusterConnection.class)
+                        .resource(connection)
+                        .dryRun()
+                        .create())
+                .isInstanceOf(KubernetesClientException.class)
+                .hasMessageContaining("spec.adminSecretRef.name");
+    }
+
+    @Test
+    @DisplayName("A name of 253 characters should be accepted in a reference, and a name of 254 characters rejected")
+    void referenceName_isLimitedTo253Characters() {
+        // given
+        var longestName = "a".repeat(63) + "." + "b".repeat(63) + "." + "c".repeat(63) + "." + "d".repeat(61);
+        var tooLongName = longestName + "d";
+
+        // when / then
+        assertThat(kubernetesClient
+                        .resources(ClusterConnection.class)
+                        .resource(clusterConnectionWithAdminSecret(longestName, null))
+                        .dryRun()
+                        .create())
+                .isNotNull();
+        assertThatThrownBy(() -> kubernetesClient
+                        .resources(ClusterConnection.class)
+                        .resource(clusterConnectionWithAdminSecret(tooLongName, null))
+                        .dryRun()
+                        .create())
+                .isInstanceOf(KubernetesClientException.class)
+                .hasMessageContaining("spec.adminSecretRef.name");
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"with.dot", "Upper", "a234567890123456789012345678901234567890123456789012345678901234"})
+    @DisplayName("A namespace that is not a DNS label should be rejected in a reference")
+    void referenceWithInvalidNamespace_isRejected(String namespace) {
+        // given
+        var connection = clusterConnectionWithAdminSecret("admin", namespace);
+
+        // when / then
+        assertThatThrownBy(() -> kubernetesClient
+                        .resources(ClusterConnection.class)
+                        .resource(connection)
+                        .dryRun()
+                        .create())
+                .isInstanceOf(KubernetesClientException.class)
+                .hasMessageContaining("spec.adminSecretRef.namespace");
     }
 
     @ParameterizedTest
@@ -291,5 +367,23 @@ class CRDValidationTest {
         var schema = crd.getSpec().getVersions().getFirst().getSchema().getOpenAPIV3Schema();
 
         return requireNonNull(schema.getProperties().get("spec")).getProperties();
+    }
+
+    private static ClusterConnection clusterConnectionWithAdminSecret(String secretName, @Nullable String namespace) {
+        var secretRef = new ResourceRef();
+        secretRef.setName(secretName);
+        secretRef.setNamespace(namespace);
+
+        var spec = new ClusterConnectionSpec();
+        spec.setHost("localhost");
+        spec.setPort(5432);
+        spec.setAdminSecretRef(secretRef);
+
+        var connection = new ClusterConnection();
+        connection.setMetadata(
+                new ObjectMetaBuilder().withName("reference-name-check").build());
+        connection.setSpec(spec);
+
+        return connection;
     }
 }

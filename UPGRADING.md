@@ -281,6 +281,8 @@ app:
 - `name` and `namespace` of `clusterRef`, `adminSecretRef` and `passwordSecretRef` must match `^[a-z]([a-z0-9\-]{0,61}[a-z0-9])?$`.
 - `ClusterConnection.spec.host` must be a valid hostname, IPv4 or IPv6 address.
 
+`1.0.0` relaxes the reference rule: `name` may be any DNS subdomain, and `namespace` may start with a digit. If you upgrade straight to `1.0.0` or later, skip step 2 for a reference that `1.0.0` accepts.
+
 Before the upgrade:
 
 1. Fix each invalid `spec.host`.

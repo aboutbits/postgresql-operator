@@ -1,8 +1,9 @@
 package it.aboutbits.postgresql.core;
 
 import io.fabric8.crdv2.generator.v1.SchemaCustomizer;
-import io.fabric8.generator.annotation.Max;
+import io.fabric8.generator.annotation.Pattern;
 import io.fabric8.generator.annotation.Required;
+import io.fabric8.generator.annotation.Size;
 import io.fabric8.generator.annotation.ValidationRule;
 import it.aboutbits.postgresql.core.schema_customizer.KubernetesNameCustomizer;
 import lombok.Getter;
@@ -28,17 +29,23 @@ import org.jspecify.annotations.Nullable;
 /// | `null` (omitted)  | the namespace of the CR that owns this reference    |
 @Getter
 @Setter
-@SchemaCustomizer(KubernetesNameCustomizer.class)
+// Scoped to `namespace`: a namespace is a DNS label, but most object names, such as the name of a Secret, are DNS
+// subdomains with dots and up to 253 characters.
+@SchemaCustomizer(value = KubernetesNameCustomizer.class, input = "namespace")
 @NullMarked
 public class ResourceRef {
+    /// RFC 1123 DNS subdomain, see https://kubernetes.io/docs/concepts/overview/working-with-objects/names/
+    public static final String DNS_SUBDOMAIN_PATTERN =
+            "^[a-z0-9]([-a-z0-9]*[a-z0-9])?(\\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*$";
+
     /// The namespace of the referenced Kubernetes resource.
     /// If `null`, defaults to the namespace of the CR that defines this reference.
     @io.fabric8.generator.annotation.Nullable
-    @Max(63)
     private @Nullable String namespace;
 
     @Required
-    @Max(63)
+    @Size(max = 253)
+    @Pattern(DNS_SUBDOMAIN_PATTERN)
     @ValidationRule(value = "self.trim().size() > 0", message = "The name must not be empty.")
     private String name = "";
 }
