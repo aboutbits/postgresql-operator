@@ -96,6 +96,14 @@ The operator now URL-encodes `spec.database` in the JDBC URL, so every name mean
 This only changes a `spec.database` with a `+`, `%` or `?`: up to `0.9.x`, pgJDBC read `+` as a space and `%XX` as the encoded character, and cut the name at the `?`.
 If a resource has such a name, set it to the real database name after the upgrade: edit `spec.database` of a `ClusterConnection` first, then delete a `Schema`, `Grant`, `DefaultPrivilege` or `Extension` and create it again, because their `spec.database` is immutable.
 
+### Readiness check no longer connects to PostgreSQL
+
+The readiness endpoint `/q/health/ready` no longer has the check `PostgreSQL Instances`, which connected to every `ClusterConnection` of the operator namespace.
+An unreachable PostgreSQL server no longer makes the operator Pod unready, so it no longer blocks a rollout or `helm upgrade --wait`.
+The phase and the message of a `ClusterConnection` show the result of its last connection: `kubectl get clusterconnections.postgresql.aboutbits.it --all-namespaces`.
+The operator connects again when the `ClusterConnection` changes, when the operator starts, every 60 seconds after an error, and otherwise after at most 10 hours.
+So a `READY` phase does not prove that the server is reachable now.
+
 ## 0.8.x to 0.9.0
 
 ### Before applying the new CRDs

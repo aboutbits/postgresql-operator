@@ -5,7 +5,7 @@ import io.fabric8.kubernetes.client.KubernetesClient;
 import it.aboutbits.postgresql.crd.clusterconnection.ClusterConnection;
 import jakarta.inject.Singleton;
 import java.io.IOException;
-import java.nio.charset.Charset;
+import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.NoSuchFileException;
 import java.nio.file.Path;
@@ -100,9 +100,7 @@ public final class KubernetesService {
         }
 
         var usernameBase64 = data.get(SECRET_DATA_BASIC_AUTH_USERNAME_KEY);
-        var username = usernameBase64 == null
-                ? null
-                : new String(Base64.getDecoder().decode(usernameBase64), Charset.defaultCharset());
+        var username = usernameBase64 == null ? null : decodeSecretValue(usernameBase64);
 
         var passwordBase64 = data.get(SECRET_DATA_BASIC_AUTH_PASSWORD_KEY);
         if (passwordBase64 == null) {
@@ -110,9 +108,25 @@ public final class KubernetesService {
                     "The Secret reference is missing required data password [secret.namespace=%s, secret.name=%s]"
                             .formatted(secretNamespace, secretName));
         }
-        var password = new String(Base64.getDecoder().decode(passwordBase64), Charset.defaultCharset());
+        var password = decodeSecretValue(passwordBase64);
 
         return new Credentials(username, password);
+    }
+
+    /// Decodes a value of the Secret data, without its trailing line breaks.
+    ///
+    /// A value written with `echo`, a heredoc or a text editor often ends with a `\n` or `\r\n` that is not
+    /// part of the username or password. PostgreSQL would then refuse the login, or store the line break in
+    /// the password.
+    private static String decodeSecretValue(String base64) {
+        var value = new String(Base64.getDecoder().decode(base64), StandardCharsets.UTF_8);
+
+        var end = value.length();
+        while (end > 0 && (value.charAt(end - 1) == '\n' || value.charAt(end - 1) == '\r')) {
+            end--;
+        }
+
+        return value.substring(0, end);
     }
 
     private static String getSecretNamespace(ResourceRef secretRef, String defaultNamespace) {
