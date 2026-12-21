@@ -1,5 +1,9 @@
 package it.aboutbits.postgresql.crd.defaultprivilege;
 
+import static it.aboutbits.postgresql.core.Constants.CRD_CATEGORY;
+import static it.aboutbits.postgresql.core.Constants.CRD_GROUP;
+import static it.aboutbits.postgresql.core.Constants.CRD_VERSION;
+
 import com.fasterxml.jackson.annotation.JsonIgnore;
 import io.fabric8.crd.generator.annotation.AdditionalPrinterColumn;
 import io.fabric8.kubernetes.api.model.Namespaced;
@@ -12,10 +16,10 @@ import it.aboutbits.postgresql.core.CRStatus;
 import it.aboutbits.postgresql.core.Named;
 import org.jspecify.annotations.NullMarked;
 
-@Version("v1")
-@Group("postgresql.aboutbits.it")
+@Version(CRD_VERSION)
+@Group(CRD_GROUP)
 @ShortNames("pgdp")
-@Categories("postgresql-operator")
+@Categories(CRD_CATEGORY)
 @AdditionalPrinterColumn(name = "Name", jsonPath = ".status.name", type = AdditionalPrinterColumn.Type.STRING)
 @AdditionalPrinterColumn(name = "Phase", jsonPath = ".status.phase", type = AdditionalPrinterColumn.Type.STRING)
 @AdditionalPrinterColumn(name = "Message", jsonPath = ".status.message", type = AdditionalPrinterColumn.Type.STRING)

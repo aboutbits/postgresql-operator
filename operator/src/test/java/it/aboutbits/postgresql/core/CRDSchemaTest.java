@@ -1,5 +1,6 @@
 package it.aboutbits.postgresql.core;
 
+import static it.aboutbits.postgresql.core.Constants.CRD_GROUP;
 import static org.assertj.core.api.Assertions.assertThat;
 
 import io.fabric8.kubernetes.api.model.apiextensions.v1.JSONSchemaProps;
@@ -18,8 +19,6 @@ import org.junit.jupiter.api.Test;
 @RequiredArgsConstructor
 @NullMarked
 class CRDSchemaTest {
-    private static final String CRD_GROUP = "postgresql.aboutbits.it";
-
     private static final Set<String> PRIMITIVE_TYPES = Set.of("boolean", "integer", "number");
 
     private final KubernetesClient kubernetesClient;

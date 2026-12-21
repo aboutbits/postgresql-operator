@@ -1,5 +1,6 @@
 package it.aboutbits.postgresql.core;
 
+import static it.aboutbits.postgresql.core.Constants.CRD_GROUP;
 import static it.aboutbits.postgresql.core.ReclaimPolicy.DELETE;
 import static java.util.Objects.requireNonNull;
 import static org.assertj.core.api.Assertions.assertThat;
@@ -37,8 +38,6 @@ import org.junit.jupiter.params.provider.ValueSource;
 @RequiredArgsConstructor
 @NullMarked
 class CRDValidationTest {
-    private static final String CRD_GROUP = "postgresql.aboutbits.it";
-
     private final Given given;
 
     private final KubernetesClient kubernetesClient;
@@ -95,9 +94,10 @@ class CRDValidationTest {
                         Map.entry("Role", List.of("pgrole")),
                         Map.entry("Grant", List.of("pggrant")),
                         Map.entry("DefaultPrivilege", List.of("pgdp")));
-        assertThat(crds)
-                .allSatisfy(crd ->
-                        assertThat(crd.getSpec().getNames().getCategories()).containsExactly("postgresql-operator"));
+        assertThat(crds).allSatisfy(crd -> {
+            assertThat(crd.getSpec().getGroup()).isEqualTo("postgresql.aboutbits.it");
+            assertThat(crd.getSpec().getNames().getCategories()).containsExactly("postgresql-operator");
+        });
     }
 
     @Test
