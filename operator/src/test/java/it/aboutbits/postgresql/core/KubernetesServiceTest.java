@@ -1,5 +1,6 @@
 package it.aboutbits.postgresql.core;
 
+import static java.nio.charset.StandardCharsets.UTF_8;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
@@ -192,6 +193,61 @@ class KubernetesServiceTest {
             // then
             assertThat(result.username()).isEqualTo("admin");
             assertThat(result.password()).isEqualTo("s3cret");
+        }
+
+        @ParameterizedTest
+        @ValueSource(strings = {"\n", "\r\n", "\n\n", "\r"})
+        @DisplayName("when the values end with line breaks, should return them without the line breaks")
+        void whenValuesEndWithLineBreaks_shouldStripThem(String lineBreak) {
+            // given
+            // `echo admin | base64` and a text editor add a line break that is not part of the value.
+            var secret = basicAuthSecret("my-ns", "my-secret", "admin" + lineBreak, "s3cret" + lineBreak);
+            client.secrets().inNamespace("my-ns").resource(secret).create();
+
+            // when
+            var result = service.getSecretRefCredentials(client, secretRef("my-ns", "my-secret"), "default-ns");
+
+            // then
+            assertThat(result.username()).isEqualTo("admin");
+            assertThat(result.password()).isEqualTo("s3cret");
+        }
+
+        @Test
+        @DisplayName("when a value has a line break or spaces that do not end it, should keep them")
+        void whenLineBreakInsideOrSpaces_shouldKeepThem() {
+            // given
+            var secret = basicAuthSecret("my-ns", "my-secret", " admin ", "s3\ncret ");
+            client.secrets().inNamespace("my-ns").resource(secret).create();
+
+            // when
+            var result = service.getSecretRefCredentials(client, secretRef("my-ns", "my-secret"), "default-ns");
+
+            // then
+            assertThat(result.username()).isEqualTo(" admin ");
+            assertThat(result.password()).isEqualTo("s3\ncret ");
+        }
+
+        @Test
+        @DisplayName("when a value is not ASCII, should decode it as UTF-8")
+        void whenValueNotAscii_shouldDecodeUtf8() {
+            // given
+            var secret = new SecretBuilder()
+                    .withNewMetadata()
+                    .withNamespace("my-ns")
+                    .withName("my-secret")
+                    .endMetadata()
+                    .withType(KubernetesService.SECRET_TYPE_BASIC_AUTH)
+                    .addToData("username", Base64.getEncoder().encodeToString("adm\u00EDn".getBytes(UTF_8)))
+                    .addToData("password", Base64.getEncoder().encodeToString("p\u00E4ss\u20AC".getBytes(UTF_8)))
+                    .build();
+            client.secrets().inNamespace("my-ns").resource(secret).create();
+
+            // when
+            var result = service.getSecretRefCredentials(client, secretRef("my-ns", "my-secret"), "default-ns");
+
+            // then
+            assertThat(result.username()).isEqualTo("adm\u00EDn");
+            assertThat(result.password()).isEqualTo("p\u00E4ss\u20AC");
         }
 
         @Test
