@@ -83,6 +83,24 @@ Further documentation of each Custom Resource can be found here:
 - [Grant](docs/grant.md) - Manage privileges.
 - [DefaultPrivilege](docs/default-privilege.md) - Manage default privileges.
 
+Each Custom Resource has a short name for `kubectl`:
+
+| Kind                | Short name |
+|---------------------|------------|
+| `ClusterConnection` | `pgconn`   |
+| `Database`          | `pgdb`     |
+| `Role`              | `pgrole`   |
+| `Schema`            | `pgschema` |
+| `Extension`         | `pgext`    |
+| `Grant`             | `pggrant`  |
+| `DefaultPrivilege`  | `pgdp`     |
+
+All of them are in the category `postgresql-operator`, so one command lists every resource of the operator:
+
+```shell
+kubectl get postgresql-operator --all-namespaces
+```
+
 If you manage the Custom Resources with Terraform, please also read:
 
 - [Terraform](docs/terraform.md) - Pitfalls when using the `kubernetes_manifest` resource.

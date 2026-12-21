@@ -72,6 +72,35 @@ class CRDValidationTest {
     }
 
     @Test
+    @DisplayName("Every CRD should have its short name and the category postgresql-operator")
+    void everyCrd_hasShortNameAndCategory() {
+        // given
+        var crds = kubernetesClient.apiextensions().v1().customResourceDefinitions().list().getItems().stream()
+                .filter(crd -> crd.getSpec().getGroup().equals(CRD_GROUP))
+                .toList();
+
+        // when
+        var shortNames = crds.stream()
+                .collect(Collectors.toMap(
+                        crd -> crd.getSpec().getNames().getKind(),
+                        crd -> crd.getSpec().getNames().getShortNames()));
+
+        // then
+        assertThat(shortNames)
+                .containsOnly(
+                        Map.entry("ClusterConnection", List.of("pgconn")),
+                        Map.entry("Database", List.of("pgdb")),
+                        Map.entry("Schema", List.of("pgschema")),
+                        Map.entry("Extension", List.of("pgext")),
+                        Map.entry("Role", List.of("pgrole")),
+                        Map.entry("Grant", List.of("pggrant")),
+                        Map.entry("DefaultPrivilege", List.of("pgdp")));
+        assertThat(crds)
+                .allSatisfy(crd ->
+                        assertThat(crd.getSpec().getNames().getCategories()).containsExactly("postgresql-operator"));
+    }
+
+    @Test
     @DisplayName("When the clusterRef of a Database changes, the API server should reject it")
     void changedClusterRef_isRejected() {
         // given
