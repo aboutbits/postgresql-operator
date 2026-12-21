@@ -46,7 +46,8 @@ quarkus:
       # NOTE that this option is only considered when *not* in production mode
       # as applying the CRD to a production cluster could be dangerous if done automatically.
       apply: true
-      # Adds `helm.sh/resource-policy: keep` to each CRD, so that Helm does not delete the CRDs and with them each custom resource.
+      # Adds the annotations that keep each CRD on `helm uninstall` and on an Argo CD prune, so that the CRDs and with
+      # them each custom resource are not deleted (see the KDoc of `HelmKeepCRDPostProcessor`).
       post-processor: it.aboutbits.postgresql.helm.HelmKeepCRDPostProcessor
       # The CRD check needs the ClusterRole `josdk-crd-validating-cluster-role`. Its name is fixed, so the charts of
       # two QOSDK operators, such as this one and the AboutBits Garage Operator, cannot be installed in the same

@@ -494,7 +494,8 @@ class HelmTest {
     }
 
     @Test
-    @DisplayName("When the chart is rendered, it should contain each CRD with the Helm resource policy keep")
+    @DisplayName(
+            "When the chart is rendered, it should contain each CRD with the Helm keep policy and no Argo CD prune")
     void helmTemplate_rendersCrdsWithKeepPolicy() {
         // when
         var crds = itemsOf(render("crds-render-test"), CustomResourceDefinition.class);
@@ -505,10 +506,14 @@ class HelmTest {
                 .containsExactlyInAnyOrderElementsOf(
                         CRD_NAMES.stream().map(HelmTest::crdFullName).toList());
 
-        // Without the annotation, `helm uninstall` deletes the CRDs and with them each custom resource.
+        // Without `keep`, `helm uninstall` deletes the CRDs and with them each custom resource.
+        // Without `Prune=false`, an Argo CD sync deletes them when `crds.enabled` changes to `false`, and without
+        // `IgnoreExtraneous`, the Application then stays OutOfSync.
         assertThat(crds)
                 .allSatisfy(crd -> assertThat(crd.getMetadata().getAnnotations())
-                        .containsEntry("helm.sh/resource-policy", "keep"));
+                        .containsEntry("helm.sh/resource-policy", "keep")
+                        .containsEntry("argocd.argoproj.io/sync-options", "Prune=false")
+                        .containsEntry("argocd.argoproj.io/compare-options", "IgnoreExtraneous"));
     }
 
     @Test
