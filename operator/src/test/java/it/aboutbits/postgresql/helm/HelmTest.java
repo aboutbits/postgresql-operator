@@ -1,5 +1,6 @@
 package it.aboutbits.postgresql.helm;
 
+import static it.aboutbits.postgresql.core.Constants.CRD_GROUP;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.awaitility.Awaitility.await;
 import static org.junit.jupiter.api.Assumptions.assumeTrue;
@@ -72,7 +73,6 @@ class HelmTest {
     private static final List<String> LIST_VALUES =
             List.of("tolerations", "imagePullSecrets", "volumes", "volumeMounts");
 
-    private static final String CRD_GROUP = "postgresql.aboutbits.it";
     private static final List<String> CRD_NAMES =
             List.of("clusterconnection", "database", "schema", "extension", "role", "grant", "defaultprivilege");
 
