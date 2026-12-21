@@ -1,0 +1,14 @@
+{{- /*
+Installs and upgrades the CRDs. Helm installs the `crds/` directory only on the first install and never upgrades it.
+The Gradle task `helmChart` moves the generated CRDs from `crds/` to `files/crds/`.
+`.Files.Get` inserts each CRD as plain text, so Helm does not render the CRD itself as a template.
+Each CRD has the annotations that keep it on `helm uninstall` and on an Argo CD prune (see `HelmKeepCRDPostProcessor`).
+`dig` reads `crds.enabled` with the default `true`, so that the chart still installs the CRDs when a user value
+removes `crds`, such as `--set crds=null`.
+*/}}
+{{- if dig "enabled" true (.Values.crds | default dict) }}
+{{- range $path, $_ := .Files.Glob "files/crds/*.yml" }}
+---
+{{ $.Files.Get $path }}
+{{- end }}
+{{- end }}

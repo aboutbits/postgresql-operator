@@ -1,0 +1,34 @@
+The AboutBits PostgreSQL Operator {{ .Chart.AppVersion }} is installed as the release {{ .Release.Name }} in the namespace {{ .Release.Namespace }}.
+{{- if dig "enabled" true (.Values.crds | default dict) }}
+
+The chart installs and upgrades the Custom Resource Definitions (CRDs), and Helm keeps them on helm uninstall.
+{{- else }}
+
+crds.enabled is false, so the chart does not install or upgrade the Custom Resource Definitions (CRDs).
+Apply the *.postgresql.aboutbits.it-v1.yml files of the release yourself, before each upgrade.
+{{- end }}
+
+Check that the operator runs:
+
+  kubectl rollout status deployment/{{ .Chart.Name }} --namespace {{ .Release.Namespace }}
+
+Next, connect the operator to a PostgreSQL server with a ClusterConnection:
+https://github.com/aboutbits/postgresql-operator/blob/main/docs/cluster-connection.md
+
+Then check the phase and the message of each ClusterConnection:
+
+  kubectl get clusterconnections.postgresql.aboutbits.it --all-namespaces
+
+Before an upgrade, read https://github.com/aboutbits/postgresql-operator/blob/main/UPGRADING.md
+{{- $operator := .Values.operator | default dict }}
+{{- $replicas := int ($operator.replicas | default 1) }}
+{{- if gt $replicas 1 }}
+
+WARNING: operator.replicas is {{ $replicas }}. The operator has no leader election, so all replicas reconcile the same
+resources at the same time. Set operator.replicas to 1.
+{{- end }}
+{{- if eq (($operator.strategy | default dict).type | default "Recreate") "RollingUpdate" }}
+
+WARNING: operator.strategy.type is RollingUpdate. During a rollout, the old and the new pod reconcile the same resources
+at the same time. Set operator.strategy.type to Recreate.
+{{- end }}
