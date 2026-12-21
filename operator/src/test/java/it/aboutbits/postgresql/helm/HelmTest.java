@@ -519,6 +519,11 @@ class HelmTest {
           replicas: 1
         """, """
         app: {}
+        """, """
+        # `helm upgrade --reuse-values` from 0.9.x: the 1.0.0 defaults under `operator` are gone.
+        app:
+          replicas: 1
+        operator: null
         """})
     @DisplayName("When legacy top-level app values are set, helm template should fail with an upgrade hint")
     void helmTemplate_rejectsLegacyAppValues(String valuesYaml) throws IOException {
