@@ -83,7 +83,7 @@ Further documentation of each Custom Resource can be found here:
 - [Grant](docs/grant.md) - Manage privileges.
 - [DefaultPrivilege](docs/default-privilege.md) - Manage default privileges.
 
-Each Custom Resource has a short name for `kubectl`:
+From `1.0.0`, each Custom Resource has a short name for `kubectl`:
 
 | Kind                | Short name |
 |---------------------|------------|
