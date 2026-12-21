@@ -122,7 +122,7 @@ When the `ClusterConnection` user cannot create the extension, the resource goes
 | `installedVersion` | The installed version of the extension.                                            |
 | `defaultVersion`   | The default version of the extension on the server.                                |
 
-`kubectl get extensions` shows them in the columns `Schema`, `Installed Version` and `Default Version`.
+From `1.0.0`, `kubectl get pgext` shows them (before, `kubectl get extensions`) in the columns `Schema`, `Installed Version` and `Default Version`.
 
 ## Example
 
