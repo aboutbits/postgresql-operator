@@ -16,7 +16,7 @@ import org.jspecify.annotations.NullMarked;
 /// The pattern enforces:
 /// - Contain at most 63 characters
 /// - Contain only lowercase alphanumeric characters or '-'
-/// - Start with an alphabetic character
+/// - Start with an alphanumeric character
 /// - End with an alphanumeric character
 ///
 /// This customizer is intended to be used with the
@@ -25,10 +25,10 @@ import org.jspecify.annotations.NullMarked;
 ///
 /// ### Behavior
 ///
-/// - If `input` is **blank** (the default), the `"hostname"` format
+/// - If `input` is **blank** (the default), the name `pattern`
 ///   is applied to **all** string properties of the annotated class.
 /// - If `input` contains a **comma-separated list** of field names,
-///   the format is applied **only** to the specified properties.
+///   the name `pattern` is applied **only** to the specified properties.
 ///
 /// ### Usage examples
 ///
@@ -36,9 +36,9 @@ import org.jspecify.annotations.NullMarked;
 ///
 /// ```java
 /// @SchemaCustomizer(KubernetesNameCustomizer.class)
-/// public class SecretRef {
-///     private String name = ""; // gets pattern: Kubernetes name regex
+/// public class ServiceRef {
 ///     private String namespace; // gets pattern: Kubernetes name regex
+///     private String name = ""; // gets pattern: Kubernetes name regex
 /// }
 /// ```
 ///
@@ -46,10 +46,10 @@ import org.jspecify.annotations.NullMarked;
 ///
 /// ```java
 /// @SchemaCustomizer(value = KubernetesNameCustomizer.class, input = "name,anotherName")
-/// public class SecretRef {
+/// public class ServiceRef {
+///     private String namespace;        // unchanged
 ///     private String name = "";        // gets pattern: Kubernetes name regex
 ///     private String anotherName = ""; // gets pattern: Kubernetes name regex
-///     private String namespace;        // unchanged
 /// }
 /// ```
 ///
@@ -57,7 +57,7 @@ import org.jspecify.annotations.NullMarked;
 /// @see SchemaCustomizer.Customizer
 @NullMarked
 public class KubernetesNameCustomizer implements SchemaCustomizer.Customizer {
-    static final String KUBERNETES_NAME_PATTERN = "^[a-z]([a-z0-9\\-]{0,61}[a-z0-9])?$";
+    static final String KUBERNETES_NAME_PATTERN = "^[a-z0-9]([a-z0-9\\-]{0,61}[a-z0-9])?$";
 
     @Override
     public JSONSchemaProps apply(
