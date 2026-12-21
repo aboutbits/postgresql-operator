@@ -21,7 +21,7 @@ quarkus:
       override-kubeconfig: true
       flavor: k3s
       # See https://github.com/dajudge/kindcontainer/blob/master/k8s-versions.json
-      api-version: 1.34.1
+      api-version: 1.36.1
   live-reload:
     instrumentation: true
   micrometer:
@@ -63,6 +63,7 @@ quarkus:
   helm:
     app-version: ${quarkus.application.version}
     type: application
+    kube-version: ">=1.29.0-0"
     name: ${quarkus.kubernetes.name}
     description: AboutBits PostgreSQL Operator Helm Chart
     # Keep the map-system-properties flag below on false, else it will map all ${ENV_VARS} we define in the application.yml or application-prod.yml files.
@@ -89,8 +90,13 @@ quarkus:
       replicas:
         property: replicas
         value-as-int: 1
+        description: Keep this at 1. The operator has no leader election, so more replicas would reconcile the same resources concurrently.
         paths:
           - (kind == Deployment).spec.replicas
+      strategy-type:
+        property: strategy.type
+        value: ${quarkus.kubernetes.strategy}
+        description: Deployment update strategy type (Recreate or RollingUpdate). Keep Recreate until the operator has leader election, so two pods do not reconcile the same resources concurrently.
       image-pull-policy:
         property: imagePullPolicy
         value: IfNotPresent
@@ -135,6 +141,10 @@ quarkus:
         # or a parent object populated by leaf entries) puts its description here.
         # (`operator.nodeSelector` is defined in `src/main/helm/values.schema.json` with `anyOf`
         # so `null` overrides pass schema validation despite `nodeSelector` having no default in `values.yaml`.)
+        "strategy-type":
+          name: operator.strategy.type
+          type: string
+          pattern: "^(Recreate|RollingUpdate)$"
         "affinity":
           name: operator.affinity
           type: object
@@ -159,8 +169,11 @@ quarkus:
           type: array
           description: Additional volume mounts for the operator container
     expressions:
+      # `quarkus-helm` copies only `_`-prefixed files under `src/main/helm/templates/` verbatim (which Helm
+      # evaluates only when included) and generates `values.schema.json` without `additionalProperties: false`,
+      # so `postgresql-operator.validateValues` is invoked here alongside `.Release.Name`.
       release-name-labels:
-        expression: "{{ .Release.Name }}"
+        expression: '{{ printf "%s%s" (include "postgresql-operator.validateValues" .) .Release.Name }}'
         path: metadata.labels.'app.kubernetes.io/name'
       release-name-service-selector:
         expression: "{{ .Release.Name }}"
@@ -171,6 +184,9 @@ quarkus:
       release-name-deployment-labels:
         expression: "{{ .Release.Name }}"
         path: (kind == Deployment).spec.template.metadata.labels.'app.kubernetes.io/name'
+      strategy-type:
+        expression: '{{ ((.Values.operator | default dict).strategy | default dict).type | default "${quarkus.kubernetes.strategy}" }}'
+        path: (kind == Deployment).spec.strategy.type
       affinity:
         expression: "{{- toYaml (.Values.operator.affinity | default dict) | nindent 8 }}"
         path: (kind == Deployment).spec.template.spec.affinity
@@ -201,6 +217,10 @@ quarkus:
     add-version-to-label-selectors: false
     image-pull-policy: IfNotPresent
     replicas: 1
+    # There is no leader election, so two operator pods must never run at the same time: a
+    # rolling update would overlap them, and both would reconcile the same resources. Recreate
+    # stops the old pod before the new one starts.
+    strategy: Recreate
     annotations:
       "app.kubernetes.io/version": ${quarkus.application.version}
     resources:

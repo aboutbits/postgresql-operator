@@ -21,6 +21,8 @@ import io.fabric8.kubernetes.api.model.rbac.RoleBinding;
 import io.fabric8.kubernetes.api.model.rbac.Subject;
 import io.fabric8.kubernetes.api.model.rbac.SubjectBuilder;
 import io.fabric8.kubernetes.client.KubernetesClient;
+import io.fabric8.kubernetes.client.dsl.base.PatchContext;
+import io.fabric8.kubernetes.client.dsl.base.PatchType;
 import io.fabric8.kubernetes.client.utils.Serialization;
 import io.javaoperatorsdk.operator.Operator;
 import io.quarkiverse.operatorsdk.runtime.RunTimeControllerConfiguration;
@@ -37,6 +39,7 @@ import java.nio.file.Path;
 import java.nio.file.Paths;
 import java.time.Duration;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
@@ -48,6 +51,8 @@ import org.eclipse.microprofile.config.inject.ConfigProperty;
 import org.jspecify.annotations.NullMarked;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import tools.jackson.core.type.TypeReference;
 import tools.jackson.databind.JsonNode;
 
@@ -75,6 +80,9 @@ class HelmTest {
     private final String kubernetesName;
     private final String rootValuesAlias;
     private final String passwordFingerprintSecretName;
+    /// Without a cluster, `helm template` checks `kubeVersion` against the Kubernetes version that Helm was built
+    /// with. Render for the version of the Dev Services cluster instead.
+    private final String kubeVersion;
     private final KubernetesClient kubernetesClient;
     private final Operator operator;
 
@@ -85,13 +93,15 @@ class HelmTest {
             @ConfigProperty(name = "quarkus.kubernetes.name") String kubernetesName,
             @ConfigProperty(name = "quarkus.helm.values-root-alias", defaultValue = "app") String rootValuesAlias,
             @ConfigProperty(name = "postgresql-operator.password-fingerprint.secret-name")
-                    String passwordFingerprintSecretName) {
+                    String passwordFingerprintSecretName,
+            @ConfigProperty(name = "quarkus.kubernetes-client.devservices.api-version") String kubeVersion) {
         this.kubernetesClient = kubernetesClient;
         this.operator = operator;
         this.chartName = chartName;
         this.kubernetesName = kubernetesName;
         this.rootValuesAlias = rootValuesAlias;
         this.passwordFingerprintSecretName = passwordFingerprintSecretName;
+        this.kubeVersion = kubeVersion;
     }
 
     @Test
@@ -99,12 +109,6 @@ class HelmTest {
     void helmInstall_createsDeployment() throws IOException {
         // given
         var chartPath = chartPath();
-
-        assertThat(chartPath)
-                .withFailMessage(
-                        "Helm chart not found at %s. Ensure that the chart is generated before running this test.",
-                        chartPath)
-                .exists();
 
         var serialization = kubernetesClient.getKubernetesSerialization();
 
@@ -114,6 +118,7 @@ class HelmTest {
                 Files.newInputStream(chartPath.resolve("Chart.yaml")), new TypeReference<Map<String, Object>>() {});
 
         assertThat(chartMetadata.get("name")).isEqualTo(chartName);
+        assertThat(chartMetadata.get("kubeVersion")).isEqualTo(">=1.29.0-0");
 
         // ./values.yaml
         var values = serialization.unmarshal(
@@ -128,6 +133,8 @@ class HelmTest {
 
         Objects.requireNonNull(operatorValues, "operatorValues should not be null");
         assertThat(operatorValues.get("image")).isNotNull();
+        assertThat(operatorValues.get("replicas")).isEqualTo(1);
+        assertThat(operatorValues.get("strategy")).isEqualTo(Map.of("type", "Recreate"));
         assertThat(operatorValues.get("affinity")).isEqualTo(Map.of());
 
         // The list values must default to a real empty list.
@@ -151,6 +158,15 @@ class HelmTest {
                 serialization.unmarshal(Files.newInputStream(chartPath.resolve("values.schema.json")), JsonNode.class);
 
         assertThat(valuesSchema.at("/properties/app").isMissingNode()).isTrue();
+        assertThat(valuesSchema
+                        .at("/properties/%s/properties/replicas/description".formatted(rootValuesAlias))
+                        .asString())
+                .contains("leader election");
+        var strategyTypeSchema =
+                valuesSchema.at("/properties/%s/properties/strategy/properties/type".formatted(rootValuesAlias));
+        assertThat(strategyTypeSchema.path("type").asString()).isEqualTo("string");
+        assertThat(strategyTypeSchema.path("pattern").asString()).isEqualTo("^(Recreate|RollingUpdate)$");
+        assertThat(strategyTypeSchema.path("description").asString()).isNotBlank();
         for (var objectValue : List.of("affinity", "resources")) {
             var schemaProperty =
                     valuesSchema.at("/properties/%s/properties/%s".formatted(rootValuesAlias, objectValue));
@@ -203,6 +219,7 @@ class HelmTest {
         }
 
         // ./templates/
+        assertThat(chartPath.resolve("templates/_helpers.tpl")).exists();
         assertThat(chartPath.resolve("templates/clusterrole.yaml")).exists();
         assertThat(chartPath.resolve("templates/deployment.yaml")).exists();
         // The namespaced Role that grants `get` and `create` for the password fingerprint key Secret
@@ -223,6 +240,9 @@ class HelmTest {
         // A wrong `nindent` produces invalid YAML as soon as a user sets the value.
         assertThat(chartPath.resolve("templates/deployment.yaml"))
                 .content()
+                .contains("include \"postgresql-operator.validateValues\" .")
+                .contains(
+                        "type: {{ ((.Values.operator | default dict).strategy | default dict).type | default \"Recreate\" }}")
                 .contains("affinity: {{- toYaml (.Values.operator.affinity | default dict) | nindent 8 }}")
                 .contains("nodeSelector: {{- toYaml (.Values.operator.nodeSelector | default dict) | nindent 8 }}")
                 .contains("tolerations: {{- toYaml (.Values.operator.tolerations | default list) | nindent 8 }}")
@@ -243,42 +263,24 @@ class HelmTest {
 
         try {
             // 3. Install the Helm chart using 'helm install'
-            var releaseName = "helm-install-test-" + System.nanoTime();
-
-            var holder = new Object() {
-                int exitCode;
-            };
-            var installOutput = new StringBuilder();
+            var releaseName = "helm-install-test-%s".formatted(System.nanoTime());
 
             // The test-mode operator already applied the CRDs with the field manager `fabric8-kubernetes-client`.
             // Helm 4 installs CRDs with server-side apply, which conflicts with that field manager on `.spec.versions`.
             // Helm 3 skipped a CRD that already existed, so `--skip-crds` keeps that behavior on both versions.
-            ProcessBuilder.newBuilder(
-                            "helm",
-                            "install",
-                            releaseName,
-                            chartPath.toAbsolutePath().toString(),
-                            "--skip-crds",
-                            "--set",
-                            rootValuesAlias + ".image=postgresql-operator:test")
-                    .environment(Map.of(
-                            ENV_VAR_KUBECONFIG, kubeConfigPath.toAbsolutePath().toString()))
-                    .exitCodeChecker(ec -> {
-                        holder.exitCode = ec;
-                        return true;
-                    })
-                    .error()
-                    .redirect()
-                    .output()
-                    .consumeLinesWith(65536, line -> installOutput.append(line).append(System.lineSeparator()))
-                    .run();
+            try (var release = new HelmRelease(kubeConfigPath, releaseName)) {
+                var installResult = release.install(
+                        chartPath,
+                        "--skip-crds",
+                        "--set",
+                        "%s.image=postgresql-operator:test".formatted(rootValuesAlias));
 
-            var installExitCode = holder.exitCode;
-            assertThat(installExitCode)
-                    .withFailMessage("Helm install failed with output:\n" + installOutput)
-                    .isZero();
+                assertThat(installResult.exitCode())
+                        .withFailMessage(
+                                "Helm install failed with output:%n%s%n%s",
+                                installResult.stdout(), installResult.stderr())
+                        .isZero();
 
-            try {
                 // 4. Verify that the deployment is created in Kubernetes
                 await().atMost(Duration.ofSeconds(10)).untilAsserted(() -> {
                     var deployment = kubernetesClient
@@ -300,6 +302,10 @@ class HelmTest {
                                             "Helm")));
 
                     assertThat(deployment.getSpec()).isNotNull().satisfies(spec -> {
+                        assertThat(spec.getReplicas()).isEqualTo(1);
+                        assertThat(spec.getStrategy()).isNotNull();
+                        assertThat(spec.getStrategy().getType()).isEqualTo("Recreate");
+
                         var podSpec = spec.getTemplate().getSpec();
 
                         assertThat(podSpec.getNodeSelector()).isEmpty();
@@ -331,19 +337,224 @@ class HelmTest {
 
                     assertThat(pods).isNotEmpty();
                 });
-            } finally {
-                // 5. Cleanup the created resources using 'helm uninstall'
-                ProcessBuilder.newBuilder("helm", "uninstall", releaseName)
-                        .environment(Map.of(
-                                ENV_VAR_KUBECONFIG,
-                                kubeConfigPath.toAbsolutePath().toString()))
-                        .error()
-                        .consumeLinesWith(8192, log::error)
-                        .run();
             }
         } finally {
             Files.deleteIfExists(kubeConfigPath);
         }
+    }
+
+    @Test
+    @DisplayName("When upgrading a RollingUpdate release to Recreate, the deployment should switch strategy")
+    void helmUpgrade_fromRollingUpdateToRecreate_switchesStrategy() throws IOException {
+        var kubeConfigPath = createTempKubeConfig();
+
+        try {
+            var helm4 = isHelm4();
+            if (helm4) {
+                verifyUpgradeFromRollingUpdateToRecreate(
+                        kubeConfigPath, true, UpgradeApplyMode.SERVER_SIDE_WITH_MERGE_PATCH);
+                verifyUpgradeFromRollingUpdateToRecreate(
+                        kubeConfigPath, true, UpgradeApplyMode.SERVER_SIDE_TO_CLIENT_SIDE);
+            }
+            verifyUpgradeFromRollingUpdateToRecreate(kubeConfigPath, helm4, UpgradeApplyMode.CLIENT_SIDE);
+        } finally {
+            Files.deleteIfExists(kubeConfigPath);
+        }
+    }
+
+    private void verifyUpgradeFromRollingUpdateToRecreate(
+            Path kubeConfigPath, boolean helm4, UpgradeApplyMode applyMode) {
+        // given
+        var chartPath = chartPath();
+        var releaseName = "helm-upgrade-test-%s".formatted(System.nanoTime());
+        var installArgs = new ArrayList<>(List.of(
+                "--skip-crds",
+                "--set",
+                "%s.image=postgresql-operator:test".formatted(rootValuesAlias),
+                "--set",
+                "%s.strategy.type=RollingUpdate".formatted(rootValuesAlias)));
+        if (helm4 && applyMode == UpgradeApplyMode.CLIENT_SIDE) {
+            installArgs.add("--server-side=false");
+        }
+
+        try (var release = new HelmRelease(kubeConfigPath, releaseName)) {
+            var installResult = release.install(chartPath, installArgs.toArray(String[]::new));
+
+            assertThat(installResult.exitCode())
+                    .withFailMessage(
+                            "Helm install failed with output:%n%s%n%s", installResult.stdout(), installResult.stderr())
+                    .isZero();
+
+            await().atMost(Duration.ofSeconds(10)).untilAsserted(() -> {
+                var deployment = kubernetesClient
+                        .apps()
+                        .deployments()
+                        .withName(kubernetesName)
+                        .get();
+
+                assertThat(deployment).isNotNull();
+                assertThat(deployment.getSpec().getStrategy()).isNotNull();
+                assertThat(deployment.getSpec().getStrategy().getType()).isEqualTo("RollingUpdate");
+                // Kubernetes defaults maxSurge/maxUnavailable when type is RollingUpdate.
+                assertThat(deployment.getSpec().getStrategy().getRollingUpdate())
+                        .isNotNull();
+            });
+
+            // when
+            var upgradeArgs = new ArrayList<>(List.of(
+                    "upgrade",
+                    releaseName,
+                    chartPath.toAbsolutePath().toString(),
+                    "--set",
+                    "%s.image=postgresql-operator:test".formatted(rootValuesAlias)));
+            if (applyMode == UpgradeApplyMode.SERVER_SIDE_TO_CLIENT_SIDE) {
+                upgradeArgs.add("--server-side=false");
+            }
+            var upgradeResult = runHelm(kubeConfigPath, upgradeArgs.toArray(String[]::new));
+
+            // then
+            if (applyMode == UpgradeApplyMode.SERVER_SIDE_WITH_MERGE_PATCH) {
+                // Server-Side Apply keeps Kubernetes's unowned rollingUpdate default on the live Deployment.
+                assertThat(upgradeResult.exitCode()).isNotZero();
+                assertThat(upgradeResult.stderr())
+                        .contains("spec.strategy.rollingUpdate")
+                        .contains("Forbidden");
+
+                // Apply the merge patch documented in UPGRADING.md and retry the Server-Side Apply upgrade.
+                kubernetesClient
+                        .apps()
+                        .deployments()
+                        .withName(kubernetesName)
+                        .patch(
+                                PatchContext.of(PatchType.JSON_MERGE),
+                                "{\"spec\":{\"strategy\":{\"type\":\"Recreate\",\"rollingUpdate\":null}}}");
+
+                var retryResult = runHelm(
+                        kubeConfigPath,
+                        "upgrade",
+                        releaseName,
+                        chartPath.toAbsolutePath().toString(),
+                        "--set",
+                        "%s.image=postgresql-operator:test".formatted(rootValuesAlias));
+
+                assertThat(retryResult.exitCode())
+                        .withFailMessage(
+                                "Helm upgrade failed after clearing rollingUpdate:%n%s%n%s",
+                                retryResult.stdout(), retryResult.stderr())
+                        .isZero();
+            } else {
+                assertThat(upgradeResult.exitCode())
+                        .withFailMessage(
+                                "Client-side Helm upgrade failed with output:%n%s%n%s",
+                                upgradeResult.stdout(), upgradeResult.stderr())
+                        .isZero();
+            }
+
+            var updatedDeployment = kubernetesClient
+                    .apps()
+                    .deployments()
+                    .withName(kubernetesName)
+                    .get();
+
+            assertThat(updatedDeployment).isNotNull();
+            assertThat(updatedDeployment.getSpec().getStrategy()).isNotNull();
+            assertThat(updatedDeployment.getSpec().getStrategy().getType()).isEqualTo("Recreate");
+            assertThat(updatedDeployment.getSpec().getStrategy().getRollingUpdate())
+                    .isNull();
+        }
+    }
+
+    @Test
+    @DisplayName("When operator.strategy.type is overridden, the deployment should render the configured strategy")
+    void helmTemplate_rendersStrategyOverride() throws IOException {
+        // given / when
+        var deployment = renderDeploymentWithValues("strategy-override-test", """
+                operator:
+                  strategy:
+                    type: RollingUpdate
+                """);
+
+        // then
+        assertThat(deployment.getSpec().getStrategy()).isNotNull();
+        assertThat(deployment.getSpec().getStrategy().getType()).isEqualTo("RollingUpdate");
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"""
+        operator:
+          strategy: null
+        """, """
+        operator:
+          strategy:
+            type: null
+        """})
+    @DisplayName("When operator.strategy or its type is null, the deployment should fall back to Recreate")
+    void helmTemplate_fallsBackToRecreateWhenStrategyIsNull(String valuesYaml) throws IOException {
+        // given / when
+        var deployment = renderDeploymentWithValues("strategy-null-test", valuesYaml);
+
+        // then
+        assertThat(deployment.getSpec().getStrategy()).isNotNull();
+        assertThat(deployment.getSpec().getStrategy().getType()).isEqualTo("Recreate");
+    }
+
+    @Test
+    @DisplayName("When operator.strategy.type is invalid, helm template should reject it")
+    void helmTemplate_rejectsInvalidStrategyType() throws IOException {
+        // given / when
+        var result = runHelmTemplateWithValues("strategy-invalid-test", """
+                operator:
+                  strategy:
+                    type: Invalid
+                """);
+
+        // then
+        assertThat(result.exitCode()).isNotZero();
+        assertThat(result.stderr()).containsAnyOf("/operator/strategy/type", "operator.strategy.type");
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"""
+        app:
+          replicas: 1
+        """, """
+        app: {}
+        """})
+    @DisplayName("When legacy top-level app values are set, helm template should fail with an upgrade hint")
+    void helmTemplate_rejectsLegacyAppValues(String valuesYaml) throws IOException {
+        // given / when
+        var result = runHelmTemplateWithValues("legacy-app-test", valuesYaml);
+
+        // then
+        assertThat(result.exitCode()).isNotZero();
+        assertThat(result.stderr())
+                .contains("Helm values under 'app' moved to 'operator' in 1.0.0")
+                .contains("UPGRADING.md");
+    }
+
+    @Test
+    @DisplayName("When legacy top-level app is explicitly set to null, helm template should succeed")
+    void helmTemplate_allowsNullLegacyAppValue() throws IOException {
+        // given / when
+        var deployment = renderDeploymentWithValues("legacy-app-null-test", """
+                app: null
+                """);
+
+        // then
+        assertThat(deployment.getMetadata().getLabels().get("app.kubernetes.io/name"))
+                .isEqualTo("legacy-app-null-test");
+        assertThat(deployment.getSpec().getStrategy().getType()).isEqualTo("Recreate");
+    }
+
+    @Test
+    @DisplayName("When the target Kubernetes version is below 1.29, helm template should reject the chart")
+    void helmTemplate_rejectsUnsupportedKubeVersion() {
+        // given / when
+        var result = runHelmTemplate("kube-version-test", "--kube-version", "1.28.0");
+
+        // then
+        assertThat(result.exitCode()).isNotZero();
+        assertThat(result.stderr()).contains(">=1.29.0-0");
     }
 
     @Test
@@ -806,7 +1017,7 @@ class HelmTest {
         return parseRenderedItems(runHelmTemplate(releaseName, args));
     }
 
-    private List<HasMetadata> parseRenderedItems(HelmTemplateResult result) {
+    private List<HasMetadata> parseRenderedItems(HelmResult result) {
         assertThat(result.exitCode())
                 .withFailMessage("Helm template failed:%n%s", result.stderr())
                 .isZero();
@@ -820,28 +1031,39 @@ class HelmTest {
                 .items();
     }
 
-    private HelmTemplateResult runHelmTemplate(String releaseName, String... args) {
+    private HelmResult runHelmTemplate(String releaseName, String... args) {
         var chartPath = chartPath();
 
-        assertThat(chartPath)
-                .withFailMessage(
-                        "Helm chart not found at %s. Ensure that the chart is generated before running this test.",
-                        chartPath)
-                .exists();
-
-        var command = new ArrayList<>(List.of(
-                "helm", "template", releaseName, chartPath.toAbsolutePath().toString()));
+        var command = new ArrayList<>(
+                List.of("template", releaseName, chartPath.toAbsolutePath().toString()));
+        var hasKubeVersion =
+                Arrays.stream(args).anyMatch(arg -> arg.equals("--kube-version") || arg.startsWith("--kube-version="));
+        if (!hasKubeVersion) {
+            command.add("--kube-version");
+            command.add(kubeVersion);
+        }
         command.addAll(List.of(args));
 
+        return runHelm(Map.of(), command.toArray(String[]::new));
+    }
+
+    private static HelmResult runHelm(Path kubeConfigPath, String... args) {
+        return runHelm(
+                Map.of(ENV_VAR_KUBECONFIG, kubeConfigPath.toAbsolutePath().toString()), args);
+    }
+
+    private static HelmResult runHelm(Map<String, String> environment, String... args) {
         var holder = new Object() {
             int exitCode;
         };
         var stdout = new StringBuilder();
         var stderr = new StringBuilder();
 
-        ProcessBuilder.newBuilder(
-                        command.getFirst(), command.subList(1, command.size()).toArray(String[]::new))
-                .exitCodeChecker(ec -> {
+        var builder = ProcessBuilder.newBuilder("helm", args);
+        if (!environment.isEmpty()) {
+            builder.environment(environment);
+        }
+        builder.exitCodeChecker(ec -> {
                     holder.exitCode = ec;
                     return true;
                 })
@@ -851,10 +1073,64 @@ class HelmTest {
                 .consumeLinesWith(65536, line -> stdout.append(line).append(System.lineSeparator()))
                 .run();
 
-        return new HelmTemplateResult(holder.exitCode, stdout.toString(), stderr.toString());
+        return new HelmResult(holder.exitCode, stdout.toString(), stderr.toString());
     }
 
-    private record HelmTemplateResult(int exitCode, String stdout, String stderr) {}
+    private static boolean isHelm4() {
+        var result = runHelm(Map.of(), "version", "--short");
+
+        assertThat(result.exitCode())
+                .withFailMessage("Helm version failed with output:%n%s%n%s", result.stdout(), result.stderr())
+                .isZero();
+
+        return result.stdout().trim().startsWith("v4.");
+    }
+
+    private record HelmResult(int exitCode, String stdout, String stderr) {}
+
+    private static final class HelmRelease implements AutoCloseable {
+        private final Path kubeConfigPath;
+        private final String releaseName;
+        private boolean helmLaunched;
+        private boolean installed;
+
+        private HelmRelease(Path kubeConfigPath, String releaseName) {
+            this.kubeConfigPath = kubeConfigPath;
+            this.releaseName = releaseName;
+        }
+
+        private HelmResult install(Path chartPath, String... extraArgs) {
+            var command = new ArrayList<>(
+                    List.of("install", releaseName, chartPath.toAbsolutePath().toString()));
+            command.addAll(List.of(extraArgs));
+
+            var result = runHelm(kubeConfigPath, command.toArray(String[]::new));
+            helmLaunched = true;
+            installed = result.exitCode() == 0;
+            return result;
+        }
+
+        @Override
+        public void close() {
+            if (!helmLaunched) {
+                return;
+            }
+            var uninstallResult = runHelm(kubeConfigPath, "uninstall", releaseName, "--wait");
+            if (installed) {
+                assertThat(uninstallResult.exitCode())
+                        .withFailMessage(
+                                "Helm uninstall failed with output:%n%s%n%s",
+                                uninstallResult.stdout(), uninstallResult.stderr())
+                        .isZero();
+            }
+        }
+    }
+
+    private enum UpgradeApplyMode {
+        SERVER_SIDE_WITH_MERGE_PATCH,
+        SERVER_SIDE_TO_CLIENT_SIDE,
+        CLIENT_SIDE
+    }
 
     private static <T extends HasMetadata> List<T> itemsOf(List<HasMetadata> items, Class<T> type) {
         return items.stream().filter(type::isInstance).map(type::cast).toList();
@@ -883,7 +1159,15 @@ class HelmTest {
     /// The chart is generated by the quarkus-helm extension in the build directory.
     /// For Gradle, it's build/helm/kubernetes/postgresql-operator
     private Path chartPath() {
-        return Paths.get("build", "helm", "kubernetes", chartName);
+        var chartPath = Paths.get("build", "helm", "kubernetes", chartName);
+
+        assertThat(chartPath)
+                .withFailMessage(
+                        "Helm chart not found at %s. Ensure that the chart is generated before running this test.",
+                        chartPath)
+                .exists();
+
+        return chartPath;
     }
 
     /// Renders the chart with `helm template` using inline values YAML and returns its only Deployment.
@@ -898,7 +1182,7 @@ class HelmTest {
         return deployments.getFirst();
     }
 
-    private HelmTemplateResult runHelmTemplateWithValues(String releaseName, String valuesYaml) throws IOException {
+    private HelmResult runHelmTemplateWithValues(String releaseName, String valuesYaml) throws IOException {
         var valuesPath = Files.createTempFile("values-helm-test-", ".yaml");
         try {
             Files.writeString(valuesPath, valuesYaml);

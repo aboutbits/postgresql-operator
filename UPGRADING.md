@@ -10,7 +10,7 @@ Just upgrade and enjoy.
 ### Helm values root renamed from `app` to `operator`
 
 `1.0.0` renames the top-level Helm values key from `app` to `operator` (for example `operator.image`, `operator.replicas`, `operator.resources`, `operator.envs`, `operator.affinity`, `operator.imagePullSecrets`, `operator.volumes`, and `operator.volumeMounts`).
-Helm ignores unknown top-level keys, so move all entries under `app:` in your `values.yaml` (and any `--set app.*` flags) to `operator:` before upgrading; otherwise custom settings such as namespace restrictions, volumes, or image pull secrets revert to defaults.
+The `1.0.0` chart fails fast when the legacy `app` key is set, so move all entries under `app:` in your `values.yaml` (and any `--set app.*` flags) to `operator:` before upgrading.
 If you store overrides only in the Helm release (for example from earlier `--set` flags upgraded with `--reuse-values`), export them with `helm get values <release> -n <namespace> -o yaml > values.yaml`, rename `app:` to `operator:`, and pass the file to `helm upgrade --reset-values -f values.yaml`.
 
 Before:
@@ -51,6 +51,14 @@ Additional RBAC changes in `1.0.0` (handled automatically by `helm upgrade`, exc
 - Startup CRD validation is disabled (`quarkus.operator-sdk.crd.validate: false`), removing the shared `josdk-crd-validating-cluster-role` `ClusterRole` and its bindings so the chart installs cleanly alongside other Quarkus Operator SDK operators.
 - The chart now exposes `operator.envs.POSTGRESQL_OPERATOR_PASSWORD_FINGERPRINT_SECRET_NAME` and grants `get` on that Secret in the namespaced `postgresql-operator-password-fingerprint-key` `Role` in the operator namespace, so namespace-scoped Helm installs excluding the operator namespace no longer need a manual `Role` workaround. If you previously injected a custom Secret name via a post-renderer (`env` or `envFrom`), remove that override and set `operator.envs.POSTGRESQL_OPERATOR_PASSWORD_FINGERPRINT_SECRET_NAME` instead so both the Deployment and the `Role` use the same Secret name (`env` takes precedence over `envFrom`, and a post-renderer `env` override leaves the `Role` pointing at the default Secret).
 - `postgresqlclusterconnectionreconciler-cluster-role` now includes `get` on `secrets` (for `adminSecretRef`), so namespace-scoped installs where `ClusterConnectionReconciler` watches namespaces not watched by `RoleReconciler` can read admin Secrets in those watched namespaces without manual RBAC. A cross-namespace `adminSecretRef` pointing outside namespaces watched by `ClusterConnectionReconciler` or `RoleReconciler` still needs a `Role` and `RoleBinding` in the Secret's namespace granting the operator `ServiceAccount` `get` on that Secret.
+
+### Deployment update strategy defaults to `Recreate`
+
+The operator Deployment now defaults to `strategy.type: Recreate` (configurable via `operator.strategy.type`) because the operator has no leader election yet and two overlapping Pods would reconcile the same resources concurrently. During upgrades, the old operator Pod stops before the new one starts, causing a brief pause in reconciliation while existing PostgreSQL databases, roles, and privileges remain unaffected.
+
+If your release uses Server-Side Apply (for example a release installed with Helm 4 defaults, `helm upgrade --server-side=true`, Argo CD with `ServerSideApply=true`, or `kubectl apply --server-side`), Kubernetes rejects the switch from `RollingUpdate` to `Recreate` with `spec.strategy.rollingUpdate: Forbidden`, because Kubernetes defaulted `spec.strategy.rollingUpdate` on the live Deployment and Server-Side Apply does not drop unowned fields. The same error occurs when switching a `1.0.0` Server-Side Apply release from `operator.strategy.type: RollingUpdate` back to `Recreate`. Helm 3 releases (and Helm 4 upgrades of Helm 3 releases under `--server-side=auto`) clear `rollingUpdate` automatically via three-way strategic merge patch.
+
+Before running a Server-Side Apply upgrade to `Recreate`, clear `rollingUpdate` on the live Deployment with `kubectl patch deployment postgresql-operator -n <namespace> --type=merge -p '{"spec":{"strategy":{"type":"Recreate","rollingUpdate":null}}}'` (keeps Server-Side Apply), or for Helm 4 pass `--server-side=false` on that upgrade (switches the release to client-side apply until `--server-side=true` is used again), or keep `operator.strategy.type: RollingUpdate`.
 
 ## 0.8.x to 0.9.0
 
