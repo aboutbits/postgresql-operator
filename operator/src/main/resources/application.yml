@@ -21,6 +21,9 @@ quarkus:
       override-kubeconfig: true
       flavor: k3s
       # See https://github.com/dajudge/kindcontainer/blob/master/k8s-versions.json
+      # Stay below 1.36: on K3s 1.36.1 a consistent list of a custom resource waits about one second
+      # after a write to another resource type. The cleanup between tests lists and deletes collections,
+      # so the test run took about 2.6 times as long as on 1.35.0.
       api-version: 1.35.0
   live-reload:
     instrumentation: true
