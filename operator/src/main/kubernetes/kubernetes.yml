@@ -14,3 +14,21 @@ spec:
   template:
     spec:
       affinity: {}
+      # The Quarkus switches `quarkus.kubernetes.security-context.*` set the other security fields. Quarkus has no
+      # switch for `seccompProfile`, `capabilities` or the medium of an `emptyDir`, so they live here. The Helm
+      # chart replaces these fields with `operator.podSecurityContext`, `operator.securityContext` and
+      # `operator.volumes`. Keep `RuntimeDefault`, `ALL` and `medium: Memory` equal to the Helm values and
+      # expressions in `src/main/resources/application.yml`.
+      # `seccompProfile` is on the container, because Quarkus replaces the Pod `securityContext` with its own.
+      containers:
+        - name: postgresql-operator
+          securityContext:
+            seccompProfile:
+              type: RuntimeDefault
+            capabilities:
+              drop:
+                - ALL
+      volumes:
+        - name: tmp
+          emptyDir:
+            medium: Memory

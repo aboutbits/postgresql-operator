@@ -274,9 +274,15 @@ class HelmTest {
                 .contains("tolerations: {{- toYaml (.Values.operator.tolerations | default list) | nindent 8 }}")
                 .contains(
                         "imagePullSecrets: {{- toYaml (.Values.operator.imagePullSecrets | default list) | nindent 8 }}")
-                .contains("volumes: {{- toYaml (.Values.operator.volumes | default list) | nindent 8 }}")
+                .contains(
+                        "volumes: {{- toYaml (prepend (.Values.operator.volumes | default list) (dict \"name\" \"tmp\" \"emptyDir\" (dict \"medium\" \"Memory\"))) | nindent 8 }}")
+                .contains(
+                        "securityContext: {{- toYaml (.Values.operator.podSecurityContext | default dict) | nindent 8 }}")
+                .contains(
+                        "securityContext: {{- toYaml (.Values.operator.securityContext | default dict) | nindent 12 }}")
                 .contains("resources: {{- toYaml (.Values.operator.resources | default dict) | nindent 12 }}")
-                .contains("volumeMounts: {{- toYaml (.Values.operator.volumeMounts | default list) | nindent 12 }}");
+                .contains(
+                        "volumeMounts: {{- toYaml (prepend (.Values.operator.volumeMounts | default list) (dict \"name\" \"tmp\" \"mountPath\" \"/tmp\")) | nindent 12 }}");
 
         for (var crdName : CRD_NAMES) {
             assertThat(chartPath.resolve("templates/%s-crd-role-binding.yaml".formatted(controllerName(crdName))))
@@ -340,12 +346,16 @@ class HelmTest {
                         assertThat(podSpec.getNodeSelector()).isEmpty();
                         assertThat(podSpec.getTolerations()).isEmpty();
                         assertThat(podSpec.getImagePullSecrets()).isEmpty();
-                        assertThat(podSpec.getVolumes()).isEmpty();
+                        assertThat(podSpec.getVolumes())
+                                .extracting(Volume::getName)
+                                .containsExactly("tmp");
 
                         assertThat(podSpec.getContainers()).singleElement().satisfies(container -> {
                             assertThat(container.getName()).isEqualTo(kubernetesName);
                             assertThat(container.getImage()).isEqualTo("postgresql-operator:test");
-                            assertThat(container.getVolumeMounts()).isEmpty();
+                            assertThat(container.getVolumeMounts())
+                                    .extracting(VolumeMount::getMountPath)
+                                    .containsExactly("/tmp");
                             var resources = container.getResources();
                             assertThat(resources.getLimits())
                                     .containsExactlyInAnyOrderEntriesOf(Map.of("memory", Quantity.parse("512Mi")));
@@ -1008,7 +1018,9 @@ class HelmTest {
 
         var podSpec = deployment.getSpec().getTemplate().getSpec();
 
-        assertThat(podSpec.getVolumes()).extracting(Volume::getName).containsExactly("db-credentials", "aws-secrets");
+        assertThat(podSpec.getVolumes())
+                .extracting(Volume::getName)
+                .containsExactly("tmp", "db-credentials", "aws-secrets");
 
         // A Secrets Store CSI volume is the case that `adminSecretFileRef` was added for.
         assertThat(podSpec.getVolumes())
@@ -1028,8 +1040,106 @@ class HelmTest {
             assertThat(container.getImage()).isEqualTo("postgresql-operator:test");
             assertThat(container.getVolumeMounts())
                     .extracting(VolumeMount::getMountPath)
-                    .containsExactly("/mnt/secrets", "/mnt/aws");
+                    .containsExactly("/tmp", "/mnt/secrets", "/mnt/aws");
         });
+    }
+
+    @Test
+    @DisplayName(
+            "When the chart is rendered with the default values, the Pod should meet the restricted Pod Security Standard")
+    void helmTemplate_rendersRestrictedSecurityContext() throws IOException {
+        // given / when
+        var deployment = renderDeploymentWithValues("security-context-default-test", "{}");
+
+        // then
+        var podSpec = deployment.getSpec().getTemplate().getSpec();
+
+        assertThat(podSpec.getSecurityContext()).isNotNull().satisfies(podSecurityContext -> {
+            assertThat(podSecurityContext.getRunAsNonRoot()).isTrue();
+            assertThat(podSecurityContext.getSeccompProfile().getType()).isEqualTo("RuntimeDefault");
+        });
+
+        assertThat(podSpec.getContainers()).singleElement().satisfies(container -> {
+            var securityContext = container.getSecurityContext();
+
+            assertThat(securityContext.getAllowPrivilegeEscalation()).isFalse();
+            assertThat(securityContext.getReadOnlyRootFilesystem()).isTrue();
+            assertThat(securityContext.getCapabilities().getDrop()).containsExactly("ALL");
+            // The read-only root file system needs a writable `/tmp` for the JVM and Vert.x.
+            assertThat(container.getVolumeMounts()).singleElement().satisfies(mount -> {
+                assertThat(mount.getName()).isEqualTo("tmp");
+                assertThat(mount.getMountPath()).isEqualTo("/tmp");
+            });
+        });
+
+        assertThat(podSpec.getVolumes()).singleElement().satisfies(volume -> {
+            assertThat(volume.getName()).isEqualTo("tmp");
+            // A tmpfs, so nothing of the operator reaches the disk of the node.
+            assertThat(volume.getEmptyDir().getMedium()).isEqualTo("Memory");
+        });
+    }
+
+    @Test
+    @DisplayName("The plain manifest should meet the restricted Pod Security Standard with a tmpfs on /tmp")
+    void plainManifest_rendersRestrictedSecurityContext() throws IOException {
+        // given: the Deployment of the generated plain manifest, which the Helm chart does not use
+        Deployment deployment;
+        try (var manifest = Files.newInputStream(Paths.get("build", "kubernetes", "kubernetes.yml"))) {
+            deployment = kubernetesClient.load(manifest).items().stream()
+                    .filter(Deployment.class::isInstance)
+                    .map(Deployment.class::cast)
+                    .findFirst()
+                    .orElseThrow();
+        }
+
+        // when
+        var podSpec = deployment.getSpec().getTemplate().getSpec();
+
+        // then
+        assertThat(podSpec.getSecurityContext().getRunAsNonRoot()).isTrue();
+
+        assertThat(podSpec.getContainers()).singleElement().satisfies(container -> {
+            var securityContext = container.getSecurityContext();
+
+            assertThat(securityContext.getAllowPrivilegeEscalation()).isFalse();
+            assertThat(securityContext.getReadOnlyRootFilesystem()).isTrue();
+            assertThat(securityContext.getSeccompProfile().getType()).isEqualTo("RuntimeDefault");
+            assertThat(securityContext.getCapabilities().getDrop()).containsExactly("ALL");
+            assertThat(container.getVolumeMounts())
+                    .filteredOn(mount -> Objects.equals(mount.getName(), "tmp"))
+                    .singleElement()
+                    .satisfies(mount -> assertThat(mount.getMountPath()).isEqualTo("/tmp"));
+        });
+
+        assertThat(podSpec.getVolumes())
+                .filteredOn(volume -> Objects.equals(volume.getName(), "tmp"))
+                .singleElement()
+                .satisfies(
+                        volume -> assertThat(volume.getEmptyDir().getMedium()).isEqualTo("Memory"));
+    }
+
+    @Test
+    @DisplayName("When the security contexts are set as values, the deployment should use them")
+    void helmTemplate_rendersSecurityContextOverride() throws IOException {
+        // given / when
+        var deployment = renderDeploymentWithValues("security-context-override-test", """
+                operator:
+                  podSecurityContext:
+                    runAsNonRoot: true
+                    fsGroup: 2000
+                  securityContext:
+                    readOnlyRootFilesystem: false
+                """);
+
+        // then
+        var podSpec = deployment.getSpec().getTemplate().getSpec();
+
+        assertThat(podSpec.getSecurityContext().getFsGroup()).isEqualTo(2000L);
+        assertThat(podSpec.getContainers())
+                .singleElement()
+                .satisfies(
+                        container -> assertThat(container.getSecurityContext().getReadOnlyRootFilesystem())
+                                .isFalse());
     }
 
     @Test

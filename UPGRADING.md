@@ -12,9 +12,10 @@ Up to `0.9.x`, `helm upgrade` does not update the CRDs: apply the listed CRDs fi
 | --- | --- | --- |
 | [Kubernetes 1.30 or later](#kubernetes-130-or-later) | You run Kubernetes 1.29 | Before |
 | [Values root `app` is now `operator`](#helm-values-root-renamed-from-app-to-operator) | You use the Helm chart | Before |
-| [Controller names start with `postgresql`](#controller-names-prefixed-with-postgresql) | You restrict controllers to namespaces | Before |
+| [Controller names start with `postgresql`](#controller-names-prefixed-with-postgresql) | You restrict controllers to namespaces, or filter metrics by `controller_name` | Before |
 | [RBAC changes](#rbac-changes) | You patch the chart with a post-renderer, or use a cross-namespace `adminSecretRef` | Before |
 | [Update strategy `Recreate`](#deployment-update-strategy-defaults-to-recreate) | You use Server-Side Apply | Before |
+| [Restricted security context and read-only root file system](#restricted-security-context-and-read-only-root-file-system) | You add a volume named `tmp` or a mount on `/tmp`, or patch the Pod security with a post-renderer | Before |
 | [Trailing line breaks removed from Secret values](#trailing-line-breaks-removed-from-secret-values) | A Secret password ends with a line break | Before |
 | [The chart manages the CRDs](#crds-installed-and-upgraded-by-the-helm-chart) | You use the Helm chart | During (Before with `crds.enabled=false`) |
 | [Database names in the JDBC URL](#database-names-encoded-in-the-jdbc-url) | A `spec.database` contains `+`, `%` or `?` | After |
@@ -70,6 +71,9 @@ Each controller name now starts with `postgresql`, for example `postgresqldataba
 If you set `QUARKUS_OPERATOR_SDK_CONTROLLERS_*_NAMESPACES` (Helm values or your own Deployment), insert `POSTGRESQL` after `CONTROLLERS_` in each key before the upgrade, for example `QUARKUS_OPERATOR_SDK_CONTROLLERS_POSTGRESQLDATABASERECONCILER_NAMESPACES`.
 The operator ignores the old keys: it watches all namespaces, and the chart creates cluster-wide `ClusterRoleBinding` resources.
 
+The JOSDK metrics, such as `reconciliations_active`, use the new name in their `controller_name` label, for example `controller_name="postgresqldatabasereconciler"` instead of `"databasereconciler"`.
+Update dashboards and alerts that filter on this label.
+
 ### RBAC changes
 
 `helm upgrade` applies the new RBAC; act only in these cases:
@@ -98,6 +102,34 @@ Before the upgrade, do one of these:
 
 - With Helm 4, pass `--server-side=false` to this upgrade.
   The release then uses client-side apply until you pass `--server-side=true`.
+
+### Restricted security context and read-only root file system
+
+The operator Pod now meets the `restricted` Pod Security Standard, and its root file system is read-only.
+The chart has two new values with these defaults:
+
+```yaml
+operator:
+  podSecurityContext:
+    runAsNonRoot: true
+    seccompProfile:
+      type: RuntimeDefault
+  securityContext:
+    allowPrivilegeEscalation: false
+    readOnlyRootFilesystem: true
+    capabilities:
+      drop:
+        - ALL
+```
+
+The JVM and Vert.x write to `/tmp`, so the chart always adds a `tmp` volume (`emptyDir` with `medium: Memory`) on `/tmp`, before `operator.volumes` and `operator.volumeMounts`.
+The few files in `/tmp` count against the memory limit of the container.
+
+Before the upgrade:
+
+- Rename a volume or a volume mount of your own that is called `tmp`: Kubernetes refuses a Pod with two volumes of the same name.
+- Remove a volume mount of your own on `/tmp`, in your values or in a post-renderer, and its volume if no other mount uses it: Kubernetes refuses a container with two mounts on the same path, and the chart now provides `/tmp`.
+- Remove a post-renderer patch that sets the Pod or container security context, and use the two values instead.
 
 ### Trailing line breaks removed from Secret values
 
