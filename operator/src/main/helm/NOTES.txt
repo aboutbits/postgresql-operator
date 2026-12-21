@@ -1,0 +1,18 @@
+The AboutBits PostgreSQL Operator {{ .Chart.AppVersion }} is installed as the release {{ .Release.Name }} in the namespace {{ .Release.Namespace }}.
+{{- if dig "enabled" true (.Values.crds | default dict) }}
+
+The chart installs and upgrades the Custom Resource Definitions (CRDs), and Helm keeps them on helm uninstall.
+{{- else }}
+
+crds.enabled is false, so the chart does not install or upgrade the Custom Resource Definitions (CRDs).
+Apply the *.postgresql.aboutbits.it-v1.yml files of the release yourself, before each upgrade.
+{{- end }}
+
+Check that the operator runs:
+
+  kubectl rollout status deployment/{{ .Chart.Name }} --namespace {{ .Release.Namespace }}
+
+Next, connect the operator to a PostgreSQL server with a ClusterConnection:
+https://github.com/aboutbits/postgresql-operator/blob/main/docs/cluster-connection.md
+
+Before an upgrade, read https://github.com/aboutbits/postgresql-operator/blob/main/UPGRADING.md

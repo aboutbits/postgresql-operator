@@ -238,6 +238,11 @@ class HelmTest {
 
         // ./templates/
         assertThat(chartPath.resolve("templates/crds.yaml")).exists();
+        // `operator/src/main/helm/NOTES.txt` replaces the default notes of quarkus-helm, which describe a Maven build.
+        assertThat(chartPath.resolve("templates/NOTES.txt"))
+                .content()
+                .contains("UPGRADING.md")
+                .doesNotContain("mvn clean package");
         assertThat(chartPath.resolve("templates/_helpers.tpl")).exists();
         assertThat(chartPath.resolve("templates/clusterrole.yaml")).exists();
         assertThat(chartPath.resolve("templates/deployment.yaml")).exists();
