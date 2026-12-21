@@ -14,6 +14,7 @@ import io.fabric8.kubernetes.api.model.Toleration;
 import io.fabric8.kubernetes.api.model.Volume;
 import io.fabric8.kubernetes.api.model.VolumeMount;
 import io.fabric8.kubernetes.api.model.apiextensions.v1.CustomResourceDefinition;
+import io.fabric8.kubernetes.api.model.apiextensions.v1.JSONSchemaProps;
 import io.fabric8.kubernetes.api.model.apps.Deployment;
 import io.fabric8.kubernetes.api.model.rbac.ClusterRole;
 import io.fabric8.kubernetes.api.model.rbac.ClusterRoleBinding;
@@ -368,6 +369,165 @@ class HelmTest {
         } finally {
             Files.deleteIfExists(kubeConfigPath);
         }
+    }
+
+    @Test
+    @DisplayName("When a release without CRDs is upgraded, the chart should adopt, upgrade and keep the existing CRDs")
+    void helmUpgrade_adoptsAndUpgradesExistingCrds() throws Exception {
+        // given: the test-mode operator applied the CRDs without Helm ownership metadata, as an install of 0.9.x has
+        // them. Remove one field from a live CRD, as the CRD of an older version lacks it.
+        var crdName = crdFullName("extension");
+        var crdResource = kubernetesClient
+                .apiextensions()
+                .v1()
+                .customResourceDefinitions()
+                .withName(crdName);
+
+        var kubeConfigPath = createTempKubeConfig();
+
+        // The other tests share the CRDs: restore each of them, also when the adoption failed or `helm uninstall`
+        // deleted them. An error of this cleanup is added to a failure of the test as suppressed.
+        try (AutoCloseable _ = () -> restoreCrdsAndDelete(kubeConfigPath)) {
+            crdResource.patch(
+                    PatchContext.of(PatchType.JSON),
+                    "[{\"op\":\"remove\",\"path\":\"/spec/versions/0/schema/openAPIV3Schema/properties/spec/properties/dropCascade\"}]");
+
+            assertThat(specProperties(crdResource.get())).doesNotContainKey("dropCascade");
+
+            var releaseName = "helm-crd-adoption-test-%s".formatted(System.nanoTime());
+            var image = "%s.image=postgresql-operator:test".formatted(rootValuesAlias);
+
+            try (var release = new HelmRelease(kubeConfigPath, releaseName)) {
+                // and: a release without CRD resources, as a release of 0.9.x has its CRDs in `crds/` only
+                var installResult =
+                        release.install(chartArchivePath(), CRDS_DISABLED[0], CRDS_DISABLED[1], "--set", image);
+
+                assertThat(installResult.exitCode())
+                        .withFailMessage(
+                                "Helm install failed with output:%n%s%n%s",
+                                installResult.stdout(), installResult.stderr())
+                        .isZero();
+
+                // when: the upgrade to a chart that installs the CRDs, as documented in UPGRADING.md
+                var upgradeArgs = new ArrayList<>(List.of(
+                        "upgrade",
+                        releaseName,
+                        chartArchivePath().toAbsolutePath().toString(),
+                        "--set",
+                        image));
+                if (helmSupportsTakeOwnership()) {
+                    upgradeArgs.add("--take-ownership");
+                } else {
+                    // Before Helm 3.17, UPGRADING.md labels and annotates the CRDs instead.
+                    // Helm uses `default` when the kubeconfig names no namespace
+                    var clientNamespace = kubernetesClient.getNamespace();
+                    var releaseNamespace =
+                            clientNamespace == null || clientNamespace.isBlank() ? "default" : clientNamespace;
+                    for (var name : CRD_NAMES) {
+                        kubernetesClient
+                                .apiextensions()
+                                .v1()
+                                .customResourceDefinitions()
+                                .withName(crdFullName(name))
+                                .edit(crd -> {
+                                    crd.getMetadata().getLabels().put("app.kubernetes.io/managed-by", "Helm");
+                                    crd.getMetadata().getAnnotations().put("meta.helm.sh/release-name", releaseName);
+                                    crd.getMetadata()
+                                            .getAnnotations()
+                                            .put("meta.helm.sh/release-namespace", releaseNamespace);
+                                    return crd;
+                                });
+                    }
+                }
+                // Helm 4 applies with server-side apply, which conflicts with the field manager of the test-mode
+                // operator.
+                if (isHelm4()) {
+                    upgradeArgs.add("--force-conflicts");
+                }
+                var upgradeResult = runHelm(kubeConfigPath, upgradeArgs.toArray(String[]::new));
+
+                // then
+                assertThat(upgradeResult.exitCode())
+                        .withFailMessage(
+                                "Helm upgrade failed with output:%n%s%n%s",
+                                upgradeResult.stdout(), upgradeResult.stderr())
+                        .isZero();
+
+                var crd = crdResource.get();
+
+                assertThat(specProperties(crd)).containsKey("dropCascade");
+                assertThat(crd.getMetadata().getLabels()).containsEntry("app.kubernetes.io/managed-by", "Helm");
+                assertThat(crd.getMetadata().getAnnotations())
+                        .containsEntry("meta.helm.sh/release-name", releaseName)
+                        .containsEntry("helm.sh/resource-policy", "keep")
+                        .containsEntry("argocd.argoproj.io/sync-options", "Prune=false")
+                        .containsEntry("argocd.argoproj.io/compare-options", "IgnoreExtraneous");
+            }
+
+            // `HelmRelease.close` ran `helm uninstall`, and `keep` kept every CRD.
+            for (var name : CRD_NAMES) {
+                assertThat(kubernetesClient
+                                .apiextensions()
+                                .v1()
+                                .customResourceDefinitions()
+                                .withName(crdFullName(name))
+                                .get())
+                        .withFailMessage("helm uninstall deleted the CRD %s", crdFullName(name))
+                        .isNotNull();
+            }
+        }
+    }
+
+    /// Restores every CRD from its generated file and deletes the temporary kubeconfig. One failed step does not stop
+    /// the others; all errors are thrown together at the end.
+    private void restoreCrdsAndDelete(Path kubeConfigPath) {
+        var errors = new ArrayList<Exception>();
+        for (var name : CRD_NAMES) {
+            try {
+                restoreCrd(crdFullName(name));
+            } catch (IOException | RuntimeException e) {
+                errors.add(e);
+            }
+        }
+        try {
+            Files.deleteIfExists(kubeConfigPath);
+        } catch (IOException | RuntimeException e) {
+            errors.add(e);
+        }
+        if (!errors.isEmpty()) {
+            var error = new IllegalStateException("The cleanup failed %d times".formatted(errors.size()));
+            errors.forEach(error::addSuppressed);
+            throw error;
+        }
+    }
+
+    /// Applies the generated CRD again with a forced server-side apply, under the default field manager `fabric8`.
+    /// The test-mode operator wrote the CRD with an update instead, under `fabric8-kubernetes-client`.
+    private void restoreCrd(String crdName) throws IOException {
+        try (var crdFile = Files.newInputStream(Paths.get("build", "kubernetes", "%s-v1.yml".formatted(crdName)))) {
+            var crd = kubernetesClient
+                    .apiextensions()
+                    .v1()
+                    .customResourceDefinitions()
+                    .load(crdFile)
+                    .item();
+
+            kubernetesClient.resource(crd).forceConflicts().serverSideApply();
+        }
+    }
+
+    /// The properties of `spec` in the schema of the first version of a CRD.
+    private static Map<String, JSONSchemaProps> specProperties(CustomResourceDefinition crd) {
+        var specSchema = crd.getSpec()
+                .getVersions()
+                .getFirst()
+                .getSchema()
+                .getOpenAPIV3Schema()
+                .getProperties()
+                .get("spec");
+
+        return Objects.requireNonNull(specSchema, "the CRD schema has no spec property")
+                .getProperties();
     }
 
     @Test
@@ -1171,6 +1331,22 @@ class HelmTest {
                 .isZero();
 
         return result.stdout().trim().startsWith("v4.");
+    }
+
+    /// Whether `helm install` and `helm upgrade` know `--take-ownership`, which came with Helm 3.17.
+    private static boolean helmSupportsTakeOwnership() {
+        var result = runHelm(Map.of(), "version", "--short");
+
+        assertThat(result.exitCode())
+                .withFailMessage("Helm version failed with output:%n%s%n%s", result.stdout(), result.stderr())
+                .isZero();
+
+        // For example `v3.16.4+g7877b45`
+        var version = result.stdout().trim().substring(1).split("[.+-]");
+        var major = Integer.parseInt(version[0]);
+        var minor = Integer.parseInt(version[1]);
+
+        return major > 3 || (major == 3 && minor >= 17);
     }
 
     private record HelmResult(int exitCode, String stdout, String stderr) {}
