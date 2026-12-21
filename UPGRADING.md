@@ -15,7 +15,7 @@ Up to `0.9.x`, `helm upgrade` does not update the CRDs: apply the listed CRDs fi
 | [RBAC changes](#rbac-changes) | You patch the chart with a post-renderer, or use a cross-namespace `adminSecretRef` | Before |
 | [Update strategy `Recreate`](#deployment-update-strategy-defaults-to-recreate) | You use Server-Side Apply | Before |
 | [Trailing line breaks removed from Secret values](#trailing-line-breaks-removed-from-secret-values) | A Secret password ends with a line break | Before |
-| [The chart manages the CRDs](#crds-installed-and-upgraded-by-the-helm-chart) | You use the Helm chart | During |
+| [The chart manages the CRDs](#crds-installed-and-upgraded-by-the-helm-chart) | You use the Helm chart | During (Before with `crds.enabled=false`) |
 | [Database names in the JDBC URL](#database-names-encoded-in-the-jdbc-url) | A `spec.database` contains `+`, `%` or `?` | After |
 | [Readiness check no longer connects to PostgreSQL](#readiness-check-no-longer-connects-to-postgresql) | You use the Pod readiness to watch PostgreSQL | Info |
 
@@ -29,7 +29,7 @@ In short:
    helm upgrade <release> oci://ghcr.io/aboutbits/helm-charts/postgresql-operator --version 1.0.0 --namespace <namespace> --reset-values -f values.yaml --take-ownership
    ```
 
-   - **Older Helm, or Flux:** first label and annotate the CRDs, as shown [below](#crds-installed-and-upgraded-by-the-helm-chart).
+   - **Older Helm, or Flux, with the CRDs in the chart:** first label and annotate the CRDs, as shown [below](#crds-installed-and-upgraded-by-the-helm-chart).
    - **`crds.enabled=false`:** first apply the `1.0.0` CRDs, as shown [below](#crds-managed-outside-of-helm).
    - **Helm 4 with Server-Side Apply:** also see [Recreate](#deployment-update-strategy-defaults-to-recreate) and the `--force-conflicts` case [below](#crds-installed-and-upgraded-by-the-helm-chart).
    - **Argo CD:** bump the chart version in the `Application` and sync; Argo CD needs no `--take-ownership`.
@@ -237,7 +237,7 @@ kubectl apply --server-side --force-conflicts -f https://github.com/aboutbits/po
 
 ## 0.4.2 to 0.4.3
 
-If you set no `app.imagePullSecret`, skip `0.4.3` and upgrade to `0.4.4` or later: `0.4.3` renders an empty `- {}` image pull secret.
+If you use no image pull secret, skip `0.4.3` and upgrade to `0.4.4` or later: `0.4.3` renders an empty `- {}` image pull secret.
 
 If you set `app.imagePullSecret`, replace it with the list `app.imagePullSecrets` before the upgrade, because Helm ignores the old key:
 
