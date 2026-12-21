@@ -94,7 +94,8 @@ quarkus:
     values-root-alias: operator
     values:
       crds-enabled:
-        property: crds.enabled
+        # `@.` puts the value at the top level of values.yaml, not under `operator`: it is about the chart, not the Deployment.
+        property: "@.crds.enabled"
         value-as-bool: true
         description: Install and upgrade the Custom Resource Definitions (CRDs) with the chart. Set it to false to manage the CRDs outside of Helm.
       replicas:

@@ -3,10 +3,10 @@ Installs and upgrades the CRDs. Helm installs the `crds/` directory only on the 
 The Gradle task `helmChart` moves the generated CRDs from `crds/` to `files/crds/`.
 `.Files.Get` inserts each CRD as plain text, so Helm does not render the CRD itself as a template.
 Each CRD has the annotation `helm.sh/resource-policy: keep` (see `HelmKeepCRDPostProcessor`).
-`dig` reads `operator.crds.enabled` with the default `true`: `helm upgrade --reuse-values` from a chart without this
-value keeps the old values, which have no `operator.crds`.
+`dig` reads `crds.enabled` with the default `true`: `helm upgrade --reuse-values` from a chart without this value
+keeps the old values, which have no `crds`.
 */}}
-{{- if dig "crds" "enabled" true (.Values.operator | default dict) }}
+{{- if dig "enabled" true (.Values.crds | default dict) }}
 {{- range $path, $_ := .Files.Glob "files/crds/*.yml" }}
 ---
 {{ $.Files.Get $path }}

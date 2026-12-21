@@ -77,7 +77,7 @@ class HelmTest {
     private static final String RELEASE_NAMESPACE = "postgresql-operator-system";
     /// The arguments of `helm install` and `helm upgrade` for a cluster in which the test-mode operator already applied
     /// the CRDs.
-    private static final String[] CRDS_DISABLED = {"--set", "operator.crds.enabled=false"};
+    private static final String[] CRDS_DISABLED = {"--set", "crds.enabled=false"};
     private static final String PASSWORD_FINGERPRINT_ROLE_NAME = "postgresql-operator-password-fingerprint-key";
 
     private final String chartName;
@@ -142,8 +142,9 @@ class HelmTest {
         assertThat(operatorValues.get("strategy")).isEqualTo(Map.of("type", "Recreate"));
         assertThat(operatorValues.get("affinity")).isEqualTo(Map.of());
 
-        // `operator.crds.enabled` installs and upgrades the CRDs, see `templates/crds.yaml`.
-        assertThat(operatorValues.get("crds")).isEqualTo(Map.of("enabled", true));
+        // `crds.enabled` installs and upgrades the CRDs, see `templates/crds.yaml`.
+        // It is at the top level, not under the operator values: it is about the chart, not the Deployment.
+        assertThat(values.get("crds")).isEqualTo(Map.of("enabled", true));
 
         // The list values must default to a real empty list.
         // `operator/src/main/helm/values.yaml` provides these defaults.
@@ -220,8 +221,7 @@ class HelmTest {
                     .isNotBlank();
         }
 
-        var crdsEnabledSchemaProperty =
-                valuesSchema.at("/properties/%s/properties/crds/properties/enabled".formatted(rootValuesAlias));
+        var crdsEnabledSchemaProperty = valuesSchema.at("/properties/crds/properties/enabled");
 
         assertThat(crdsEnabledSchemaProperty.path("type").asString()).isEqualTo("boolean");
         assertThat(crdsEnabledSchemaProperty.path("description").asString()).isNotBlank();
@@ -525,11 +525,10 @@ class HelmTest {
     @DisplayName("When the chart is rendered without crds.enabled, it should contain each CRD")
     void helmTemplate_withoutCrdsValue_rendersCrds() {
         // when
-        // `helm upgrade --reuse-values` from a chart without `operator.crds` renders the chart with the old values.
+        // `helm upgrade --reuse-values` from a chart without `crds` renders the chart with the old values.
         // `null` removes the value, the same as those old values.
-        var crds = itemsOf(
-                render("crds-value-missing-render-test", "--set", "operator.crds=null"),
-                CustomResourceDefinition.class);
+        var crds =
+                itemsOf(render("crds-value-missing-render-test", "--set", "crds=null"), CustomResourceDefinition.class);
 
         // then
         assertThat(crds)
