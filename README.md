@@ -51,13 +51,13 @@ See [Admin privileges](docs/cluster-connection.md#admin-privileges).
 ### Helm Chart
 
 ```bash
-helm install postgresql-operator oci://ghcr.io/aboutbits/helm-charts/postgresql-operator --version 0.9.0
+helm install postgresql-operator oci://ghcr.io/aboutbits/helm-charts/postgresql-operator --version 1.0.0
 ```
 
 Alternatively, install the Helm chart from the release asset:
 
 ```bash
-helm install postgresql-operator https://github.com/aboutbits/postgresql-operator/releases/download/v0.9.0/postgresql-operator-0.9.0.tgz
+helm install postgresql-operator https://github.com/aboutbits/postgresql-operator/releases/download/v1.0.0/postgresql-operator-1.0.0.tgz
 ```
 
 From `1.0.0`, the Helm chart installs and upgrades the Custom Resource Definitions (CRDs) automatically.  
