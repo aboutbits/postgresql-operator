@@ -21,7 +21,11 @@ quarkus:
       override-kubeconfig: true
       flavor: k3s
       # See https://github.com/dajudge/kindcontainer/blob/master/k8s-versions.json
-      api-version: 1.34.1
+      # Not 1.36.1: its kine datastore delays a consistent list by up to one second after a write
+      # (https://github.com/k3s-io/k3s/issues/14399, fixed in K3s 1.36.5). The cleanup between tests lists
+      # and deletes collections, so the tests took about 2.6 times as long. Move to 1.36.5 or later once
+      # the list above has it.
+      api-version: 1.35.0
   live-reload:
     instrumentation: true
   micrometer:
@@ -29,7 +33,7 @@ quarkus:
   datasource:
     devservices:
       enabled: true
-      image-name: postgres:18
+      image-name: postgres:19
       username: root
       password: password
       reuse: false
@@ -44,6 +48,11 @@ quarkus:
       apply: true
       # Adds `helm.sh/resource-policy: keep` to each CRD, so that Helm does not delete the CRDs and with them each custom resource.
       post-processor: it.aboutbits.postgresql.helm.HelmKeepCRDPostProcessor
+      # The CRD check needs the ClusterRole `josdk-crd-validating-cluster-role`. Its name is fixed, so the charts of
+      # two QOSDK operators, such as this one and the AboutBits Garage Operator, cannot be installed in the same
+      # cluster.
+      # TODO Remove this comment when https://github.com/quarkiverse/quarkus-operator-sdk/issues/1439 is fixed and set validate to true.
+      validate: false
     # Whether controllers should only process events if the associated resource generation
     # has increased since the last reconciliation, otherwise will process all events.
     generation-aware: true
@@ -60,6 +69,7 @@ quarkus:
   helm:
     app-version: ${quarkus.application.version}
     type: application
+    kube-version: ">=1.29.0-0"
     name: ${quarkus.kubernetes.name}
     description: AboutBits PostgreSQL Operator Helm Chart
     # Keep the map-system-properties flag below on false, else it will map all ${ENV_VARS} we define in the application.yml or application-prod.yml files.
@@ -81,6 +91,7 @@ quarkus:
         url: https://aboutbits.it/
     # The Gradle task `helmChartPackage` packages the chart, after `helmChart` moved the CRDs out of `crds/`.
     create-tar-file: false
+    values-root-alias: operator
     values:
       crds-enabled:
         property: crds.enabled
@@ -89,49 +100,32 @@ quarkus:
       replicas:
         property: replicas
         value-as-int: 1
+        description: Keep this at 1. The operator has no leader election, so more replicas would reconcile the same resources concurrently.
         paths:
           - (kind == Deployment).spec.replicas
+      strategy-type:
+        property: strategy.type
+        value: ${quarkus.kubernetes.strategy}
+        description: Deployment update strategy type (Recreate or RollingUpdate). Keep Recreate until the operator has leader election, so two pods do not reconcile the same resources concurrently.
       image-pull-policy:
         property: imagePullPolicy
         value: IfNotPresent
         paths:
           - (kind == Deployment).spec.template.spec.containers.(name == ${quarkus.kubernetes.name}).imagePullPolicy
-      image-pull-secrets:
-        property: imagePullSecrets
-        paths:
-          - (kind == Deployment).spec.template.spec.imagePullSecrets
-        expression: "{{- toYaml (.Values.app.imagePullSecrets | default list) | nindent 8 }}"
       resource-requests-cpu:
         property: resources.requests.cpu
         value: ${quarkus.kubernetes.resources.requests.cpu}
-        paths:
-          - (kind == Deployment).spec.template.spec.containers.(name == ${quarkus.kubernetes.name}).resources.requests.cpu
       resource-requests-memory:
         property: resources.requests.memory
         value: ${quarkus.kubernetes.resources.requests.memory}
-        paths:
-          - (kind == Deployment).spec.template.spec.containers.(name == ${quarkus.kubernetes.name}).resources.requests.memory
       resource-limits-memory:
         property: resources.limits.memory
         value: ${quarkus.kubernetes.resources.limits.memory}
-        paths:
-          - (kind == Deployment).spec.template.spec.containers.(name == ${quarkus.kubernetes.name}).resources.limits.memory
       affinity:
         property: affinity
-        value-as-map: {}
         paths:
           - (kind == Deployment).spec.template.spec.affinity
         description: Kubernetes affinity configuration for Pod scheduling
-      volumes:
-        property: volumes
-        paths:
-          - (kind == Deployment).spec.template.spec.volumes
-        expression: "{{- toYaml (.Values.app.volumes | default list) | nindent 8 }}"
-      volume-mounts:
-        property: volumeMounts
-        paths:
-          - (kind == Deployment).spec.template.spec.containers.(name == ${quarkus.kubernetes.name}).volumeMounts
-        expression: "{{- toYaml (.Values.app.volumeMounts | default list) | nindent 12 }}"
       console-color:
         property: envs.QUARKUS_CONSOLE_COLOR
         value-as-bool: ${quarkus.console.color}
@@ -144,31 +138,52 @@ quarkus:
         property: envs.QUARKUS_LOG_CONSOLE_JSON_LOG_FORMAT
         value: ${quarkus.log.console.json.log-format}
         description: Specify the format of the produced JSON. Supported values are "DEFAULT", "ECS", and "GCP".
+      password-fingerprint-secret-name:
+        property: envs.POSTGRESQL_OPERATOR_PASSWORD_FINGERPRINT_SECRET_NAME
+        value: ${postgresql-operator.password-fingerprint.secret-name}
+        description: Name of the Secret in the operator namespace that stores the HMAC key for Role password fingerprints.
     values-schema:
       properties:
         # The type must be set explicitly for every non-scalar value, because the generated
         # schema otherwise falls back to `string`.
         #
-        # A value that `src/main/helm/values.yaml` provides also loses the `description` of its
-        # `quarkus.helm.values` entry, so the description belongs here instead.
+        # A value without its own `quarkus.helm.values` entry (from `src/main/helm/values.yaml`
+        # or a parent object populated by leaf entries) puts its description here.
+        # (`operator.nodeSelector` is defined in `src/main/helm/values.schema.json` with `anyOf`
+        # so `null` overrides pass schema validation despite `nodeSelector` having no default in `values.yaml`.)
+        "strategy-type":
+          name: operator.strategy.type
+          type: string
+          pattern: "^(Recreate|RollingUpdate)$"
         "affinity":
-          name: app.affinity
+          name: operator.affinity
           type: object
+        "tolerations":
+          name: operator.tolerations
+          type: array
+          description: Tolerations for Pod scheduling
+        "resources":
+          name: operator.resources
+          type: object
+          description: Compute resource requests and limits for the operator container
         "imagePullSecrets":
-          name: app.imagePullSecrets
+          name: operator.imagePullSecrets
           type: array
           description: Kubernetes image pull secrets to use if the OCI image is hosted on a private registry
         "volumes":
-          name: app.volumes
+          name: operator.volumes
           type: array
           description: Additional volumes for the operator Pod, for example a Secret volume or a Secrets Store CSI volume
         "volumeMounts":
-          name: app.volumeMounts
+          name: operator.volumeMounts
           type: array
           description: Additional volume mounts for the operator container
     expressions:
+      # `quarkus-helm` copies only `_`-prefixed files under `src/main/helm/templates/` verbatim (which Helm
+      # evaluates only when included) and generates `values.schema.json` without `additionalProperties: false`,
+      # so `postgresql-operator.validateValues` is invoked here alongside `.Release.Name`.
       release-name-labels:
-        expression: "{{ .Release.Name }}"
+        expression: '{{ printf "%s%s" (include "postgresql-operator.validateValues" .) .Release.Name }}'
         path: metadata.labels.'app.kubernetes.io/name'
       release-name-service-selector:
         expression: "{{ .Release.Name }}"
@@ -179,15 +194,43 @@ quarkus:
       release-name-deployment-labels:
         expression: "{{ .Release.Name }}"
         path: (kind == Deployment).spec.template.metadata.labels.'app.kubernetes.io/name'
+      strategy-type:
+        expression: '{{ ((.Values.operator | default dict).strategy | default dict).type | default "${quarkus.kubernetes.strategy}" }}'
+        path: (kind == Deployment).spec.strategy.type
       affinity:
-        expression: "{{- toYaml (.Values.app.affinity | default dict) | nindent 8 }}"
+        expression: "{{- toYaml (.Values.operator.affinity | default dict) | nindent 8 }}"
         path: (kind == Deployment).spec.template.spec.affinity
+      node-selector:
+        expression: "{{- toYaml (.Values.operator.nodeSelector | default dict) | nindent 8 }}"
+        path: (kind == Deployment).spec.template.spec.nodeSelector
+      tolerations:
+        expression: "{{- toYaml (.Values.operator.tolerations | default list) | nindent 8 }}"
+        path: (kind == Deployment).spec.template.spec.tolerations
+      image-pull-secrets:
+        expression: "{{- toYaml (.Values.operator.imagePullSecrets | default list) | nindent 8 }}"
+        path: (kind == Deployment).spec.template.spec.imagePullSecrets
+      volumes:
+        expression: "{{- toYaml (.Values.operator.volumes | default list) | nindent 8 }}"
+        path: (kind == Deployment).spec.template.spec.volumes
+      resources:
+        expression: "{{- toYaml (.Values.operator.resources | default dict) | nindent 12 }}"
+        path: (kind == Deployment).spec.template.spec.containers.(name == ${quarkus.kubernetes.name}).resources
+      volume-mounts:
+        expression: "{{- toYaml (.Values.operator.volumeMounts | default list) | nindent 12 }}"
+        path: (kind == Deployment).spec.template.spec.containers.(name == ${quarkus.kubernetes.name}).volumeMounts
+      password-fingerprint-secret-resource-names:
+        expression: "{{ .Values.operator.envs.POSTGRESQL_OPERATOR_PASSWORD_FINGERPRINT_SECRET_NAME | quote }}"
+        path: (kind == Role && metadata.name == postgresql-operator-password-fingerprint-key).rules.(verbs[0] == get).resourceNames[0]
   kubernetes:
     name: postgresql-operator
     version: ${quarkus.application.version}
     add-version-to-label-selectors: false
     image-pull-policy: IfNotPresent
     replicas: 1
+    # There is no leader election, so two operator pods must never run at the same time: a
+    # rolling update would overlap them, and both would reconcile the same resources. Recreate
+    # stops the old pod before the new one starts.
+    strategy: Recreate
     annotations:
       "app.kubernetes.io/version": ${quarkus.application.version}
     resources:
@@ -226,14 +269,20 @@ quarkus:
         QUARKUS_CONSOLE_COLOR: ${quarkus.console.color}
         QUARKUS_LOG_CONSOLE_JSON_ENABLED: ${quarkus.log.console.json.enabled}
         QUARKUS_LOG_CONSOLE_JSON_LOG_FORMAT: ${quarkus.log.console.json.log-format}
+        POSTGRESQL_OPERATOR_PASSWORD_FINGERPRINT_SECRET_NAME: ${postgresql-operator.password-fingerprint.secret-name}
     rbac:
-      # The operator creates the password fingerprint key Secret in its own namespace.
-      # `create` on Secrets is granted through this namespaced Role only, not through the ClusterRole of the Role controller,
-      # which would allow the operator to create Secrets in every namespace.
-      # `api-groups` is omitted, so the rule targets the core API group.
+      # The operator reads and creates the password fingerprint key Secret in its own namespace.
+      # `get` (scoped to that Secret) and `create` are granted through this namespaced Role so namespace-scoped
+      # Helm installs excluding the operator namespace still work, while keeping `create` on Secrets out of the
+      # controller ClusterRoles.
+      # `api-groups` is omitted, so the rules target the core API group.
       roles:
         postgresql-operator-password-fingerprint-key:
           policy-rules:
+            get-fingerprint-key-secret:
+              resources: secrets
+              resource-names: ${postgresql-operator.password-fingerprint.secret-name}
+              verbs: get
             create-secrets:
               resources: secrets
               verbs: create

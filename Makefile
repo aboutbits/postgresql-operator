@@ -1,6 +1,7 @@
 ### SETUP
 
 init:
+	git config blame.ignoreRevsFile ':(optional).git-blame-ignore-revs'
 	$(MAKE) install
 
 install:
@@ -18,6 +19,9 @@ generate-jooq:
 test:
 	./gradlew --console=colored :operator:clean :operator:test --rerun-tasks
 
+test-pg19:
+	./gradlew --console=colored :operator:clean :operator:test --rerun-tasks -Dquarkus.test.profile=test-pg19
+
 test-pg18:
 	./gradlew --console=colored :operator:clean :operator:test --rerun-tasks -Dquarkus.test.profile=test-pg18
 
@@ -34,9 +38,11 @@ test-pg15:
 
 lint:
 	rumdl check .
+	./gradlew --console=colored --continue spotlessCheck compileJava compileTestJava
 
 lint-fix:
+	./gradlew --console=colored spotlessApply
 	rumdl check --fix .
 
 # Flag targets as phony, to tell `make` that these are no file targets
-.PHONY: init install run generate-jooq test test-pg18 test-pg17 test-pg16 test-pg15 lint lint-fix
+.PHONY: init install run generate-jooq test test-pg19 test-pg18 test-pg17 test-pg16 test-pg15 lint lint-fix

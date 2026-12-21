@@ -2,9 +2,8 @@ package it.aboutbits.postgresql.helm;
 
 import io.fabric8.crdv2.generator.CRDPostProcessor;
 import io.fabric8.kubernetes.api.model.HasMetadata;
-import org.jspecify.annotations.NullMarked;
-
 import java.util.HashMap;
+import org.jspecify.annotations.NullMarked;
 
 /// Adds the annotation `helm.sh/resource-policy: keep` to each generated CRD.
 ///

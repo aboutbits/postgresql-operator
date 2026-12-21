@@ -1,15 +1,15 @@
 # AboutBits PostgreSQL Operator
 
-AboutBits PostgreSQL Operator is a Kubernetes operator that helps you manage PostgreSQL databases, schemas, roles (users), and privileges in a declarative way using Custom Resource Definitions (CRDs).
+AboutBits PostgreSQL Operator is a Kubernetes operator that helps you manage PostgreSQL databases, schemas, extensions, roles (users), and privileges in a declarative way using Custom Resource Definitions (CRDs).
 
 ## Compatibility
 
 | Component      | Supported Versions |
 |----------------|--------------------|
-| **PostgreSQL** | 15, 16, 17, 18     |
+| **PostgreSQL** | 15, 16, 17, 18, 19 |
 | **Kubernetes** | 1.29+              |
 
-> **Note:** Kubernetes 1.29+ is required due to the use of CRD CEL validations (GA in 1.29, Beta in 1.25).
+> **Note:** Kubernetes 1.29+ is required due to the use of CRD CEL validations (GA in 1.29, Beta in 1.25). The Helm chart enforces `>=1.29.0-0`. Tests run against K3s 1.35.
 
 The admin role used by the operator does not need to be a superuser.  
 Managed services such as AWS RDS, Amazon Aurora, Google Cloud SQL, and Azure Database for PostgreSQL are supported.  
@@ -29,12 +29,14 @@ See [Admin privileges](docs/cluster-connection.md#admin-privileges).
 │  │ └─────────▲──────────┘ │   │  ├──────────────────────────────────┤  │ │
 │  │           │            │   │  │        Schema Controller         │  │ │
 │  │ ┌─────────┴──────────┐ │   │  ├──────────────────────────────────┤  │ │
-│  │ │ - Database         │ │   │  │         Role Controller          │  │ │
+│  │ │ - Database         │ │   │  │       Extension Controller       │  │ │
 │  │ │ - Schema           │ │   │  ├──────────────────────────────────┤  │ │
-│  │ │ - Role             │ │   │  │         Grant Controller         │  │ │
-│  │ │ - Grant            │ │   │  ├──────────────────────────────────┤  │ │
-│  │ │ - DefaultPrivilege │ │   │  │   DefaultPrivilege Controller    │  │ │
-│  │ └────────────────────┘ │   │  └──────────────────────────────────┘  │ │
+│  │ │ - Extension        │ │   │  │         Role Controller          │  │ │
+│  │ │ - Role             │ │   │  ├──────────────────────────────────┤  │ │
+│  │ │ - Grant            │ │   │  │         Grant Controller         │  │ │
+│  │ │ - DefaultPrivilege │ │   │  ├──────────────────────────────────┤  │ │
+│  │ └────────────────────┘ │   │  │   DefaultPrivilege Controller    │  │ │
+│  │                        │   │  └──────────────────────────────────┘  │ │
 │  └────────────────────────┘   └───────────────────┬────────────────────┘ │
 │                                                   │                      │
 │                                  ┌────────────────▼─────────────────┐    │
@@ -49,30 +51,35 @@ See [Admin privileges](docs/cluster-connection.md#admin-privileges).
 ### Helm Chart
 
 ```bash
-helm install postgresql-operator oci://ghcr.io/aboutbits/helm-charts/postgresql-operator --version 0.8.3
+helm install postgresql-operator oci://ghcr.io/aboutbits/helm-charts/postgresql-operator --version 0.9.0
 ```
 
 Alternatively, install the Helm chart from the release asset:
 
 ```bash
-helm install postgresql-operator https://github.com/aboutbits/postgresql-operator/releases/download/v0.8.3/postgresql-operator-0.8.3.tgz
+helm install postgresql-operator https://github.com/aboutbits/postgresql-operator/releases/download/v0.9.0/postgresql-operator-0.9.0.tgz
 ```
 
 With the Helm chart, the Custom Resource Definitions (CRDs) are installed and upgraded automatically.  
-Set `app.crds.enabled=false` to manage the CRDs outside of Helm.  
-Helm keeps the CRDs on `helm uninstall`. A deleted CRD would also delete each of its custom resources. While the operator runs, it cleans up their PostgreSQL objects as for any deleted custom resource (`Database` and `Schema` follow their `reclaimPolicy`). Without a running operator, that cleanup blocks the deletion.  
+Set `operator.crds.enabled=false` to manage the CRDs outside of Helm.  
+Helm keeps the CRDs on `helm uninstall`. A deleted CRD would also delete each of its custom resources. While the operator runs, it cleans up their PostgreSQL objects as for any deleted custom resource (`Database`, `Schema` and `Extension` follow their `reclaimPolicy`). Without a running operator, that cleanup blocks the deletion.  
 However, if you deploy the operator directly from the OCI image, the CRDs are not automatically applied and must be installed separately.  
 See the release notes for the [latest version](https://github.com/aboutbits/postgresql-operator/releases/latest) for more information.
+
+## Upgrading
+
+See [UPGRADING.md](UPGRADING.md).
 
 ## Usage
 
 This operator allows you to manage PostgreSQL resources using Kubernetes manifests.  
 Further documentation of each Custom Resource can be found here:
 
-- [ClusterConnection](docs/cluster-connection.md) – Define a connection to a PostgreSQL cluster.
+- [ClusterConnection](docs/cluster-connection.md) - Define a connection to a PostgreSQL cluster.
 - [Database](docs/database.md) - Manage databases.
 - [Role](docs/role.md) - Manage roles (users).
 - [Schema](docs/schema.md) - Manage schemas.
+- [Extension](docs/extension.md) - Manage extensions.
 - [Grant](docs/grant.md) - Manage privileges.
 - [DefaultPrivilege](docs/default-privilege.md) - Manage default privileges.
 
@@ -94,6 +101,7 @@ The operator, for example, handles:
 - Updating the `Role` password if the password in the referenced Secret changes.
 - Updating `Grant`/`DefaultPrivilege` objects or privileges.
 - Changing a `Schema` or `Database` owner.
+- Updating the version of an `Extension` or moving it to another schema.
 
 #### Deletions
 
@@ -101,7 +109,7 @@ Deleting a Custom Resource triggers the cleanup of the corresponding PostgreSQL 
 
 - For `Grant`, `DefaultPrivilege`, and `Role` resources, the operator revokes privileges or drops the role.
   A delete never restores the built-in privileges of `PUBLIC`, see [Grant: PUBLIC](docs/grant.md#public).
-- For `Database` and `Schema` resources, the behavior depends on the `reclaimPolicy` (defaults to `Retain` to prevent accidental data loss).
+- For `Database`, `Schema` and `Extension` resources, the behavior depends on the `reclaimPolicy` (defaults to `Retain` to prevent accidental data loss).
 
 This ensures that your PostgreSQL cluster configuration always reflects your Kubernetes manifests, simplifying management and automation.
 
@@ -230,6 +238,7 @@ These instructions will get you a copy of the project up and running on your loc
 To build the project, the following prerequisites must be met:
 
 - Java JDK (e.g. [OpenJDK](https://openjdk.java.net/))
+- Git 2.53 or later, so that `git blame` works with `:(optional)` on checkouts without `.git-blame-ignore-revs` (older Git fails with `:(optional)`, and Git 2.52 crashes when the file is missing)
 - [Gradle](https://gradle.org/) (Optional)
 - [Docker](https://www.docker.com/)
 - Markdown linter [`rumdl`](https://github.com/rvben/rumdl), for `make lint` and the Git pre-commit hook: `brew install rumdl`
@@ -246,13 +255,19 @@ make init
 ../gradlew --console=colored :operator:quarkusBuild
 ```
 
-Enable the Git pre-commit hook, which runs the linters and compiles the Java sources before each commit:
+`make init` also configures `git blame` to skip the bulk-reformatting commits listed in `.git-blame-ignore-revs` (pass `--ignore-revs-file ''` to `git blame` when you need full attribution for a squashed commit). In an existing clone, run this command once:
+
+```bash
+git config blame.ignoreRevsFile ':(optional).git-blame-ignore-revs'
+```
+
+Enable the Git pre-commit hook, which runs `make lint` before each commit:
 
 ```bash
 git config core.hooksPath .githooks
 ```
 
-Run `make lint` to run the linters by hand, and `make lint-fix` to fix the Markdown problems that rumdl can fix.
+Run `make lint` to run `rumdl`, check Java formatting with Spotless, and compile the Java sources (including Error Prone and NullAway checks), and `make lint-fix` to format the Java code with Spotless and fix the Markdown problems that `rumdl` can fix.
 
 ### Development
 

@@ -26,6 +26,14 @@ The `reclaimPolicy` controls what happens to the PostgreSQL schema when the Cust
 - `Retain` (Default): The schema remains in the PostgreSQL database. Only the Kubernetes Custom Resource is deleted. This prevents accidental data loss.
 - `Delete`: The schema is dropped from the PostgreSQL database. **Warning:** This will permanently delete the schema and all objects (tables, views, etc.) within it.
 
+With `reclaimPolicy: Delete`, when no database with this name exists on the server of the `ClusterConnection`, the delete finishes without `DROP SCHEMA`, and the operator logs a warning that names the server.
+A dropped database takes its schema with it. A schema in a database that was renamed or moved to another server stays.
+
+### Missing Database
+
+When the database does not exist, the `Schema` goes to the error status with the message `The database does not exist`, and the operator tries again every 60 seconds.
+This is often only a matter of order, for example a `Database` that the operator creates in a moment.
+
 ## Example
 
 ```yaml

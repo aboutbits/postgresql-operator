@@ -8,14 +8,26 @@ indent_style = space
 insert_final_newline = true
 max_line_length = 120
 tab_width = 4
-ij_continuation_indent_size = 8
+trim_trailing_whitespace = true
 
-[{*.yml,*.yaml}]
+# Palantir Java Format decides the layout. These keep IntelliJ's imports and continuation
+# indentation in line with it: no star imports, static imports first, then all others in one block.
+[*.java]
+ij_continuation_indent_size = 8
+ij_java_use_single_class_imports = true
+ij_java_class_count_to_use_import_on_demand = 999
+ij_java_names_count_to_use_import_on_demand = 999
+ij_java_packages_to_use_import_on_demand =
+ij_java_layout_static_imports_separately = true
+ij_java_imports_layout = $*,|,*
+
+[{*.yml,*.yaml,*.json}]
 indent_size = 2
 
 [*.md]
 max_line_length = off
 indent_size = 2
+trim_trailing_whitespace = false
 
 [Makefile*]
 indent_style = tab
@@ -23,5 +35,8 @@ indent_style = tab
 [*.bat]
 end_of_line = crlf
 
-[src/main/resources/default_banner.txt]
+[operator/src/main/resources/default_banner.txt]
 insert_final_newline = false
+
+[generated/src/**]
+ij_formatter_enabled = false

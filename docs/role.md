@@ -57,7 +57,7 @@ On each reconcile it compares the referenced Secret against that fingerprint. Wh
 The fingerprint is an `HMAC-SHA256`. Its key is random and private to the operator.  
 The operator generates the key once and stores it in a Secret named `postgresql-operator-password-fingerprint-key` in its own namespace. A reader of the `Role` status learns nothing about the password without that key.  
 The Secret name is set by the configuration property `postgresql-operator.password-fingerprint.secret-name`, for example through the environment variable `POSTGRESQL_OPERATOR_PASSWORD_FINGERPRINT_SECRET_NAME`.  
-The Helm chart grants `create` on Secrets through a `Role` and `RoleBinding` in the operator namespace only. The `ClusterRole` of the operator keeps read access to Secrets.
+The Helm chart configures both the Deployment and the `Role` from `operator.envs.POSTGRESQL_OPERATOR_PASSWORD_FINGERPRINT_SECRET_NAME`, granting `get` on that fingerprint key Secret and `create` on Secrets through a `Role` and `RoleBinding` in the operator namespace only. The `postgresqlrolereconciler-cluster-role` (`get`, `list`, `watch`) and `postgresqlclusterconnectionreconciler-cluster-role` (`get`) `ClusterRole`s grant Secret read access in their watched namespaces.
 
 **Consequences:**
 
@@ -84,6 +84,8 @@ The fingerprint is a keyed hash. It is not a password hash with a work factor, s
 
 If the Secret already contains an `MD5` or `SCRAM-SHA-256` verifier, the operator forwards it unchanged in both modes.
 
+Since PostgreSQL 18, `CREATE ROLE` and `ALTER ROLE` warn when they set an `MD5` password; since PostgreSQL 19, PostgreSQL also warns after every successful `MD5` login (`md5_password_warnings`), and a later PostgreSQL version removes `MD5` passwords. To move a role off `MD5`, put a `SCRAM-SHA-256` verifier into the Secret (which works in both modes regardless of the server's `password_encryption`), or put the cleartext password into the Secret and use `passwordEncryption: scram-sha-256`. If a role already uses `server` mode with a cleartext password in the Secret, changing the server's `password_encryption` to `scram-sha-256` alone does not change the password fingerprint, so the operator skips `ALTER ROLE ... PASSWORD`: either switch `passwordEncryption` to `scram-sha-256`, or rotate the Secret to a new cleartext password after updating `password_encryption`.
+
 **Note:**
 A pre-hashed password bypasses server-side password policies. The `credcheck` extension rejects it unless `credcheck.encrypted_password_allowed` is on. For example a Cloud SQL password policy does not apply to hashed passwords. Set `passwordEncryption: server` when such a policy must apply.
 
@@ -95,6 +97,17 @@ See [ClusterConnection](cluster-connection.md#admin-privileges) for the full lis
 - The flags `superuser`, `replication`, and `bypassrls` cannot be set. PostgreSQL rejects them, and the `Role` status shows the error.
 - On PostgreSQL 16 and later, the admin can only alter roles on which it holds `ADMIN OPTION`. Roles created by the operator qualify. Roles created by another user do not, unless that user grants the admin `ADMIN OPTION`.
 - On PostgreSQL 16 and later, the admin becomes a member of each role it creates. The operator did not request this membership and cannot revoke it, so `flags.role` ignores the admin unless the spec names it.
+
+### Delete
+
+The delete of a `Role` runs `DROP ROLE`. PostgreSQL refuses it while the role still owns objects or holds privileges in any database, for example a table, a privilege granted by hand, or default privileges of the role as owner.
+The resource then stays in the deleting status. The message lists the dependent objects in the database of the `ClusterConnection`, and for each other database only their number. The operator tries again every 60 seconds.
+To see the objects in another database, connect to that database.
+If `Grant` or `DefaultPrivilege` resources still name the role, delete them first: their delete revokes their privileges. The delete of the `Role` finishes at a later retry, once nothing else blocks it.
+For anything that remains in each database, reassign every object you want to keep first — for example with `REASSIGN OWNED BY <role> TO <new owner>` or targeted `ALTER ... OWNER TO` statements — and revoke leftover privileges with `REVOKE`.
+Only run `DROP OWNED BY <role>` after reassigning every object you want to keep, because `DROP OWNED BY` permanently drops every object still owned by the role in the current database as well as revoking its privileges. See also the note in [DefaultPrivilege](default-privilege.md).
+
+A non-superuser admin needs `CREATEROLE` to drop a role, and on PostgreSQL 16 and later also `ADMIN OPTION` on the role (see [Non-superuser admins](#non-superuser-admins)). Only a superuser can drop a superuser role. When PostgreSQL refuses `DROP ROLE` for missing privileges, the message says so and the operator tries again every 60 seconds.
 
 ### Example
 

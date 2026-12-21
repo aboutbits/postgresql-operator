@@ -32,34 +32,75 @@ jobs:
 
   build-and-release:
     needs: test
+    # On another branch, Axion skips createRelease and pushRelease, and the job would publish a SNAPSHOT version
+    if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-26.04
     timeout-minutes: 5
     permissions:
       contents: write
       packages: write
-    env:
-      # With parallel execution, the configuration cache fails to store the snapshotDependencies of the Axion verifyRelease task
-      GRADLE_OPTS: -Dorg.gradle.parallel=false
     steps:
       - uses: actions/checkout@v7
         with:
+          fetch-depth: 0
           token: ${{ secrets.GH_PERSONAL_ACCESS_TOKEN }}
       - uses: aboutbits/github-actions-base/git-setup@v2
       - uses: aboutbits/github-actions-java/setup-with-gradle@v4
         with:
           java-version: ${{ env.JAVA_VERSION }}
           cache-encryption-key: ${{ secrets.GRADLE_ENCRYPTION_KEY }}
+      # After setup-gradle on purpose: this layer must win over the stale copies in the job's own entry.
+      - name: Take the compiled output and dependencies from the Checks job
+        id: shared-gradle-layers
+        uses: ./.github/actions/shared-gradle-layers
+        with:
+          mode: restore
+      # With parallel execution, the configuration cache fails to store the snapshotDependencies of the Axion verifyRelease task
       - name: Increment version
         env:
           INCREMENT: ${{ inputs.increment }}
-        run: ./gradlew --console=colored createRelease -Prelease.versionIncrementer="increment$INCREMENT"
+        run: >-
+          ./gradlew
+          --console=colored
+          -Dorg.gradle.java.installations.auto-detect=false
+          -Dorg.gradle.java.installations.auto-download=false
+          --no-parallel
+          ${{ steps.shared-gradle-layers.outputs.deps-cache-hit == 'true' && '--offline' || '' }}
+          createRelease
+          -Prelease.versionIncrementer="increment$INCREMENT"
         shell: bash
       - name: Get next package version
         id: nextVersion
-        run: echo "version=$(./gradlew currentVersion -q -Prelease.quiet)" >> $GITHUB_OUTPUT
+        run: >-
+          echo "version=$(./gradlew
+          -Dorg.gradle.java.installations.auto-detect=false
+          -Dorg.gradle.java.installations.auto-download=false
+          ${{ steps.shared-gradle-layers.outputs.deps-cache-hit == 'true' && '--offline' || '' }}
+          currentVersion -q -Prelease.quiet)" >> "$GITHUB_OUTPUT"
         shell: bash
+      - name: Generate release notes
+        id: releaseNotes
+        uses: actions/github-script@v9
+        env:
+          TAG_NAME: v${{ steps.nextVersion.outputs.version }}
+        with:
+          script: |
+            const { data } = await github.rest.repos.generateReleaseNotes({
+              owner: context.repo.owner,
+              repo: context.repo.repo,
+              tag_name: process.env.TAG_NAME,
+              target_commitish: context.sha
+            });
+            core.setOutput('body', data.body.trim());
       - name: Build package
-        run: ./gradlew --console=colored build -x test
+        run: >-
+          ./gradlew
+          --console=colored
+          -Dorg.gradle.java.installations.auto-detect=false
+          -Dorg.gradle.java.installations.auto-download=false
+          ${{ steps.shared-gradle-layers.outputs.deps-cache-hit == 'true' && '--offline' || '' }}
+          build
+          -x test
       - uses: aboutbits/github-actions-docker/build-push@v1
         with:
           username: ${{ github.actor }}
@@ -79,12 +120,23 @@ jobs:
           helm push ${{ env.HELM_CHART_NAME }}-${{ steps.nextVersion.outputs.version }}.tgz oci://${{ env.HELM_CHART_REPOSITORY }}
         shell: bash
       - name: Push tag to remote
-        run: ./gradlew --console=colored pushRelease
+        run: >-
+          ./gradlew
+          --console=colored
+          -Dorg.gradle.java.installations.auto-detect=false
+          -Dorg.gradle.java.installations.auto-download=false
+          ${{ steps.shared-gradle-layers.outputs.deps-cache-hit == 'true' && '--offline' || '' }}
+          pushRelease
         shell: bash
       - uses: aboutbits/github-actions-base/github-create-release@v2
         with:
           tag-name: 'v${{ steps.nextVersion.outputs.version }}'
           release-description: |
+            ${{ steps.releaseNotes.outputs.body }}
+
+            ## Upgrading
+            See [UPGRADING.md](https://github.com/${{ github.repository }}/blob/main/UPGRADING.md) before upgrading.
+
             ## Installation
 
             ### Helm Chart
@@ -98,20 +150,21 @@ jobs:
             ```
             
             With the Helm chart, the Custom Resource Definitions (CRDs) are installed and upgraded automatically.
-            Set `app.crds.enabled=false` to manage the CRDs outside of Helm.
-            Helm keeps the CRDs on `helm uninstall`. A deleted CRD would also delete each of its custom resources. While the operator runs, it cleans up their PostgreSQL objects as for any deleted custom resource (`Database` and `Schema` follow their `reclaimPolicy`). Without a running operator, that cleanup blocks the deletion.
+            Set `operator.crds.enabled=false` to manage the CRDs outside of Helm.
+            Helm keeps the CRDs on `helm uninstall`. A deleted CRD would also delete each of its custom resources. While the operator runs, it cleans up their PostgreSQL objects as for any deleted custom resource (`Database`, `Schema` and `Extension` follow their `reclaimPolicy`). Without a running operator, that cleanup blocks the deletion.
             However, if you deploy the operator directly from the OCI image, the CRDs are not automatically applied and must be installed separately.
-            
+
             ### Manual CRD Installation
             ```bash
             kubectl apply -f https://github.com/${{ github.repository }}/releases/download/v${{ steps.nextVersion.outputs.version }}/clusterconnections.postgresql.aboutbits.it-v1.yml
             kubectl apply -f https://github.com/${{ github.repository }}/releases/download/v${{ steps.nextVersion.outputs.version }}/databases.postgresql.aboutbits.it-v1.yml
             kubectl apply -f https://github.com/${{ github.repository }}/releases/download/v${{ steps.nextVersion.outputs.version }}/schemas.postgresql.aboutbits.it-v1.yml
+            kubectl apply -f https://github.com/${{ github.repository }}/releases/download/v${{ steps.nextVersion.outputs.version }}/extensions.postgresql.aboutbits.it-v1.yml
             kubectl apply -f https://github.com/${{ github.repository }}/releases/download/v${{ steps.nextVersion.outputs.version }}/roles.postgresql.aboutbits.it-v1.yml
             kubectl apply -f https://github.com/${{ github.repository }}/releases/download/v${{ steps.nextVersion.outputs.version }}/grants.postgresql.aboutbits.it-v1.yml
             kubectl apply -f https://github.com/${{ github.repository }}/releases/download/v${{ steps.nextVersion.outputs.version }}/defaultprivileges.postgresql.aboutbits.it-v1.yml
             ```
-          release-notes-generation: 'true'
+          release-notes-generation: 'false'
       - name: Upload Helm chart and CRD assets
         env:
           GH_TOKEN: ${{ secrets.GH_PERSONAL_ACCESS_TOKEN }}

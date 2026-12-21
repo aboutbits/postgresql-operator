@@ -9,6 +9,15 @@ on:
 env:
   # The workflows that call this one do not pass their env to it and set their own JAVA_VERSION: keep all equal.
   JAVA_VERSION: 25
+  # Cache arrangement: setup-gradle keeps its own per-job Gradle Home entry (so each job keeps its
+  # own history), and `shared-gradle-layers` overlays what the Checks job just compiled and
+  # downloaded on top of it. Because Checks warms all dependencies (`:operator:quarkusGoOffline`),
+  # the test jobs and release job run with `--offline` when the dependency layer hits its exact key
+  # so only Checks talks to Maven Central (and fall back to online resolution on a cache miss).
+  #
+  # Every gradlew call below disables JVM toolchain auto-detection and auto-download so Gradle uses
+  # the setup-with-gradle JDK directly without probing every preinstalled JDK on the runner or
+  # attempting toolchain downloads in `--offline` jobs.
 
 permissions:
   contents: read
@@ -17,36 +26,91 @@ jobs:
   checks:
     name: Checks
     runs-on: ubuntu-26.04
-    timeout-minutes: 5
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@v7
         with:
+          fetch-depth: 0
           persist-credentials: false
       - uses: rvben/rumdl@v0
         with:
           config: .rumdl.toml
           report-type: annotations
+      - uses: aboutbits/github-actions-java/setup-with-gradle@v4
+        with:
+          java-version: ${{ env.JAVA_VERSION }}
+          cache-encryption-key: ${{ secrets.GRADLE_ENCRYPTION_KEY }}
+      # Mirrored locally by `make lint` (with rumdl above); keep the two in sync.
+      - name: Spotless and compile
+        run: >-
+          ./gradlew
+          --console=colored
+          --continue
+          -Dorg.gradle.java.installations.auto-detect=false
+          -Dorg.gradle.java.installations.auto-download=false
+          spotlessCheck
+          compileJava
+          compileTestJava
+      # QuarkusGoOffline holds Configuration fields and fails configuration-cache serialization.
+      - name: Warm dependency cache
+        run: >-
+          ./gradlew
+          --console=colored
+          --no-configuration-cache
+          -Dorg.gradle.java.installations.auto-detect=false
+          -Dorg.gradle.java.installations.auto-download=false
+          :operator:quarkusGoOffline
+      # Stop the daemon so Gradle flushes and closes modules-2 and build-cache-1 before archiving.
+      - name: Stop Gradle daemon
+        run: ./gradlew --stop
+      - name: Hand the compiled output and dependencies to the test jobs
+        uses: ./.github/actions/shared-gradle-layers
+        with:
+          mode: save
 
   test:
     name: Tests (PostgreSQL ${{ matrix.postgres-version }})
     runs-on: ubuntu-26.04
     timeout-minutes: 10
+    needs:
+      - checks
     strategy:
       fail-fast: false
       matrix:
-        postgres-version: [ 15, 16, 17, 18 ]
+        postgres-version: [ 15, 16, 17, 18, 19 ]
     steps:
       - uses: actions/checkout@v7
         with:
+          fetch-depth: 0
           persist-credentials: false
       - uses: aboutbits/github-actions-java/setup-with-gradle@v4
         with:
           java-version: ${{ env.JAVA_VERSION }}
           cache-encryption-key: ${{ secrets.GRADLE_ENCRYPTION_KEY }}
+      # After setup-gradle on purpose: this layer must win over the stale copies in the job's own entry.
+      - name: Take the compiled output and dependencies from the Checks job
+        id: shared-gradle-layers
+        uses: ./.github/actions/shared-gradle-layers
+        with:
+          mode: restore
       - name: Build & Test
         run: >-
           ./gradlew
           --console=colored
+          -Dorg.gradle.java.installations.auto-detect=false
+          -Dorg.gradle.java.installations.auto-download=false
+          ${{ steps.shared-gradle-layers.outputs.deps-cache-hit == 'true' && '--offline' || '' }}
           :operator:test
           --fail-fast
           -Dquarkus.test.profile=test-pg${{ matrix.postgres-version }}
+      - name: Smoke test default Dev Services
+        if: matrix.postgres-version == 19
+        run: >-
+          ./gradlew
+          --console=colored
+          -Dorg.gradle.java.installations.auto-detect=false
+          -Dorg.gradle.java.installations.auto-download=false
+          ${{ steps.shared-gradle-layers.outputs.deps-cache-hit == 'true' && '--offline' || '' }}
+          :operator:test
+          --rerun
+          --tests it.aboutbits.postgresql.crd.clusterconnection.ClusterConnectionReconcilerTest.testDatabase_matchesConfiguredMajorVersion

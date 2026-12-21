@@ -98,6 +98,7 @@ Every optional field of every Custom Resource is affected, in particular:
 | `ClusterConnection` | `parameters`, `adminSecretRef`, `adminSecretRef.namespace`, `adminSecretFileRef`               |
 | `Database`          | `owner`, `reclaimPolicy`, `clusterRef.namespace`                                               |
 | `Schema`            | `owner`, `reclaimPolicy`, `clusterRef.namespace`                                               |
+| `Extension`         | `schema`, `version`, `createCascade`, `dropCascade`, `reclaimPolicy`, `clusterRef.namespace`   |
 | `Role`              | `comment`, `passwordSecretRef`, `flags` (including `flags.validUntil`), `clusterRef.namespace` |
 | `Grant`             | `schema`, `objects`, `clusterRef.namespace`                                                    |
 | `DefaultPrivilege`  | `schema`, `clusterRef.namespace`                                                               |

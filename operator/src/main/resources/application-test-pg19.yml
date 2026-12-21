@@ -1,0 +1,10 @@
+quarkus:
+  config:
+    profile:
+      parent: test
+  compose:
+    devservices:
+      files: src/main/docker/compose-devservices-test-pg19.yml
+
+test:
+  postgresql-major-version: 19

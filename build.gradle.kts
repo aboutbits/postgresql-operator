@@ -9,6 +9,7 @@ plugins {
     alias(libs.plugins.axionReleasePlugin)
     alias(libs.plugins.errorPronePlugin)
     alias(libs.plugins.jooqPlugin).apply(false)
+    alias(libs.plugins.spotlessPlugin)
 }
 
 description = "AboutBits PostgreSQL Operator"
@@ -21,10 +22,25 @@ scmVersion {
     }
     releaseBranchNames = setOf("main")
     releaseOnlyOnReleaseBranches = true
+    // CI workflows check out full history (fetch-depth: 0), so skip Axion's unconditional JGit fetch --unshallow
+    unshallowRepoOnCI = false
     versionCreator("simple")
 }
 
 version = scmVersion.version
+
+spotless {
+    java {
+        // The generated module holds jOOQ code, which is not formatted by hand
+        target("operator/src/**/*.java")
+
+        toggleOffOn("@formatter:off", "@formatter:on")
+
+        palantirJavaFormat(libs.versions.palantirJavaFormat.get())
+            // Format Javadoc like Google Java Format does by default
+            .formatJavadoc(true)
+    }
+}
 
 allprojects {
     group = "it.aboutbits.postgresql"

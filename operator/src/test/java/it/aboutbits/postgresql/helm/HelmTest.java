@@ -1,23 +1,37 @@
 package it.aboutbits.postgresql.helm;
 
-import com.fasterxml.jackson.core.type.TypeReference;
-import com.fasterxml.jackson.databind.JsonNode;
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.awaitility.Awaitility.await;
+
 import io.fabric8.kubernetes.api.model.ConfigBuilder;
+import io.fabric8.kubernetes.api.model.EnvVar;
+import io.fabric8.kubernetes.api.model.HasMetadata;
 import io.fabric8.kubernetes.api.model.LocalObjectReference;
+import io.fabric8.kubernetes.api.model.NodeSelectorRequirement;
+import io.fabric8.kubernetes.api.model.Quantity;
+import io.fabric8.kubernetes.api.model.ServiceAccount;
+import io.fabric8.kubernetes.api.model.Toleration;
 import io.fabric8.kubernetes.api.model.Volume;
 import io.fabric8.kubernetes.api.model.VolumeMount;
 import io.fabric8.kubernetes.api.model.apiextensions.v1.CustomResourceDefinition;
 import io.fabric8.kubernetes.api.model.apps.Deployment;
+import io.fabric8.kubernetes.api.model.rbac.ClusterRole;
+import io.fabric8.kubernetes.api.model.rbac.ClusterRoleBinding;
+import io.fabric8.kubernetes.api.model.rbac.Role;
+import io.fabric8.kubernetes.api.model.rbac.RoleBinding;
+import io.fabric8.kubernetes.api.model.rbac.Subject;
+import io.fabric8.kubernetes.api.model.rbac.SubjectBuilder;
 import io.fabric8.kubernetes.client.KubernetesClient;
+import io.fabric8.kubernetes.client.dsl.base.PatchContext;
+import io.fabric8.kubernetes.client.dsl.base.PatchType;
 import io.fabric8.kubernetes.client.utils.Serialization;
+import io.javaoperatorsdk.operator.Operator;
+import io.quarkiverse.operatorsdk.runtime.RunTimeControllerConfiguration;
+import io.quarkiverse.operatorsdk.runtime.RunTimeOperatorConfiguration;
 import io.quarkus.test.junit.QuarkusTest;
 import io.smallrye.common.process.ProcessBuilder;
-import lombok.extern.slf4j.Slf4j;
-import org.eclipse.microprofile.config.inject.ConfigProperty;
-import org.jspecify.annotations.NullMarked;
-import org.junit.jupiter.api.DisplayName;
-import org.junit.jupiter.api.Test;
-
+import io.smallrye.config.EnvConfigSource;
+import io.smallrye.config.SmallRyeConfigBuilder;
 import java.io.ByteArrayInputStream;
 import java.io.IOException;
 import java.io.UncheckedIOException;
@@ -27,14 +41,25 @@ import java.nio.file.Path;
 import java.nio.file.Paths;
 import java.time.Duration;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
+import java.util.Optional;
+import java.util.stream.Collectors;
+import lombok.extern.slf4j.Slf4j;
+import org.eclipse.microprofile.config.inject.ConfigProperty;
+import org.jspecify.annotations.NullMarked;
+import org.junit.jupiter.api.DisplayName;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
+import tools.jackson.core.type.TypeReference;
+import tools.jackson.databind.JsonNode;
 
-import static org.assertj.core.api.Assertions.assertThat;
-import static org.awaitility.Awaitility.await;
-
-/// See https://github.com/quarkiverse/quarkus-operator-sdk/blob/7.7.4/samples/exposedapp/src/test/java/io/halkyon/HelmDeploymentE2EIT.java
+/// See
+/// https://github.com/quarkiverse/quarkus-operator-sdk/blob/7.7.4/samples/exposedapp/src/test/java/io/halkyon/HelmDeploymentE2EIT.java
 @Slf4j
 @QuarkusTest
 @NullMarked
@@ -42,38 +67,46 @@ class HelmTest {
     private static final String ENV_VAR_KUBECONFIG = "KUBECONFIG";
 
     /// The Pod and Container list fields that the chart exposes as free-form Helm values.
-    private static final List<String> LIST_VALUES = List.of(
-            "imagePullSecrets",
-            "volumes",
-            "volumeMounts"
-    );
+    private static final List<String> LIST_VALUES =
+            List.of("tolerations", "imagePullSecrets", "volumes", "volumeMounts");
 
     private static final String CRD_GROUP = "postgresql.aboutbits.it";
-    private static final List<String> CRD_NAMES = List.of(
-            "clusterconnection",
-            "database",
-            "schema",
-            "role",
-            "grant",
-            "defaultprivilege"
-    );
+    private static final List<String> CRD_NAMES =
+            List.of("clusterconnection", "database", "schema", "extension", "role", "grant", "defaultprivilege");
+
+    private static final String RELEASE_NAMESPACE = "postgresql-operator-system";
+    /// The arguments of `helm install` and `helm upgrade` for a cluster in which the test-mode operator already applied
+    /// the CRDs.
+    private static final String[] CRDS_DISABLED = {"--set", "operator.crds.enabled=false"};
+    private static final String PASSWORD_FINGERPRINT_ROLE_NAME = "postgresql-operator-password-fingerprint-key";
 
     private final String chartName;
     /// Dekorate uses this value for the Deployment name and for the container name.
     private final String kubernetesName;
     private final String rootValuesAlias;
+    private final String passwordFingerprintSecretName;
+    /// Without a cluster, `helm template` checks `kubeVersion` against the Kubernetes version that Helm was built
+    /// with. Render for the version of the Dev Services cluster instead.
+    private final String kubeVersion;
     private final KubernetesClient kubernetesClient;
+    private final Operator operator;
 
     HelmTest(
             KubernetesClient kubernetesClient,
+            Operator operator,
             @ConfigProperty(name = "quarkus.helm.name") String chartName,
             @ConfigProperty(name = "quarkus.kubernetes.name") String kubernetesName,
-            @ConfigProperty(name = "quarkus.helm.values-root-alias", defaultValue = "app") String rootValuesAlias
-    ) {
+            @ConfigProperty(name = "quarkus.helm.values-root-alias", defaultValue = "app") String rootValuesAlias,
+            @ConfigProperty(name = "postgresql-operator.password-fingerprint.secret-name")
+                    String passwordFingerprintSecretName,
+            @ConfigProperty(name = "quarkus.kubernetes-client.devservices.api-version") String kubeVersion) {
         this.kubernetesClient = kubernetesClient;
+        this.operator = operator;
         this.chartName = chartName;
         this.kubernetesName = kubernetesName;
         this.rootValuesAlias = rootValuesAlias;
+        this.passwordFingerprintSecretName = passwordFingerprintSecretName;
+        this.kubeVersion = kubeVersion;
     }
 
     @Test
@@ -82,43 +115,43 @@ class HelmTest {
         // given
         var chartPath = chartPath();
 
-        assertThat(chartPath)
-                .withFailMessage("Helm chart not found at %s. Ensure that the chart is generated before running this test.", chartPath)
-                .exists();
-
         var serialization = kubernetesClient.getKubernetesSerialization();
 
         // 1. Verify files exist and contain expected data
         // ./Chart.yaml
         var chartMetadata = serialization.unmarshal(
-                Files.newInputStream(chartPath.resolve("Chart.yaml")),
-                new TypeReference<Map<String, Object>>() {
-                }
-        );
+                Files.newInputStream(chartPath.resolve("Chart.yaml")), new TypeReference<Map<String, Object>>() {});
 
         assertThat(chartMetadata.get("name")).isEqualTo(chartName);
+        assertThat(chartMetadata.get("kubeVersion")).isEqualTo(">=1.29.0-0");
 
         // ./values.yaml
         var values = serialization.unmarshal(
-                Files.newInputStream(chartPath.resolve("values.yaml")),
-                new TypeReference<Map<String, Object>>() {
-                }
-        );
+                Files.newInputStream(chartPath.resolve("values.yaml")), new TypeReference<Map<String, Object>>() {});
 
-        assertThat(values).containsKey(rootValuesAlias);
+        assertThat(rootValuesAlias).isEqualTo("operator");
+        assertThat(values).containsKey(rootValuesAlias).doesNotContainKey("app");
 
         // Safe: Jackson reads the nested YAML mapping of the chart values as a Map<String, Object>
         @SuppressWarnings("unchecked")
-        var appValues = (Map<String, Object>) values.get(rootValuesAlias);
+        var operatorValues = (Map<String, Object>) values.get(rootValuesAlias);
 
-        Objects.requireNonNull(appValues, "appValues should not be null");
-        assertThat(appValues.get("image")).isNotNull();
+        Objects.requireNonNull(operatorValues, "operatorValues should not be null");
+        assertThat(operatorValues.get("image")).isNotNull();
+        assertThat(operatorValues.get("replicas")).isEqualTo(1);
+        assertThat(operatorValues.get("strategy")).isEqualTo(Map.of("type", "Recreate"));
+        assertThat(operatorValues.get("affinity")).isEqualTo(Map.of());
 
-        // The list values must default to a real empty list, not to `- {}`.
+        // `operator.crds.enabled` installs and upgrades the CRDs, see `templates/crds.yaml`.
+        assertThat(operatorValues.get("crds")).isEqualTo(Map.of("enabled", true));
+
+        // The list values must default to a real empty list.
         // `operator/src/main/helm/values.yaml` provides these defaults.
         for (var listValue : LIST_VALUES) {
-            assertThat(appValues.get(listValue))
-                    .withFailMessage("app.%s should default to an empty list, but was %s", listValue, appValues.get(listValue))
+            assertThat(operatorValues.get(listValue))
+                    .withFailMessage(
+                            "%s.%s should default to an empty list, but was %s",
+                            rootValuesAlias, listValue, operatorValues.get(listValue))
                     .isEqualTo(List.of());
         }
 
@@ -129,38 +162,69 @@ class HelmTest {
         // ./values.schema.json
         // The type must be declared for every list value, otherwise the generated schema
         // falls back to `string` and `helm install` rejects a list.
-        var valuesSchema = serialization.unmarshal(
-                Files.newInputStream(chartPath.resolve("values.schema.json")),
-                JsonNode.class
-        );
+        var valuesSchema =
+                serialization.unmarshal(Files.newInputStream(chartPath.resolve("values.schema.json")), JsonNode.class);
 
-        for (var listValue : LIST_VALUES) {
-            var schemaProperty = valuesSchema.at("/properties/%s/properties/%s".formatted(
-                    rootValuesAlias,
-                    listValue
-            ));
+        assertThat(valuesSchema.at("/properties/app").isMissingNode()).isTrue();
+        assertThat(valuesSchema
+                        .at("/properties/%s/properties/replicas/description".formatted(rootValuesAlias))
+                        .asString())
+                .isNotBlank();
+        var strategyTypeSchema =
+                valuesSchema.at("/properties/%s/properties/strategy/properties/type".formatted(rootValuesAlias));
+        assertThat(strategyTypeSchema.path("type").asString()).isEqualTo("string");
+        assertThat(strategyTypeSchema.path("pattern").asString()).isEqualTo("^(Recreate|RollingUpdate)$");
+        assertThat(strategyTypeSchema.path("description").asString()).isNotBlank();
+        for (var objectValue : List.of("affinity", "resources")) {
+            var schemaProperty =
+                    valuesSchema.at("/properties/%s/properties/%s".formatted(rootValuesAlias, objectValue));
 
-            assertThat(schemaProperty.path("type").asText())
-                    .withFailMessage("app.%s should be typed as an array in values.schema.json", listValue)
-                    .isEqualTo("array");
-
-            // A value that `src/main/helm/values.yaml` provides loses the description of its
-            // `quarkus.helm.values` entry, so the description has to come from the schema.
-            assertThat(schemaProperty.path("description").asText())
-                    .withFailMessage("app.%s should have a description in values.schema.json", listValue)
+            assertThat(schemaProperty.path("type").asString())
+                    .withFailMessage(
+                            "%s.%s should be typed as an object in values.schema.json", rootValuesAlias, objectValue)
+                    .isEqualTo("object");
+            assertThat(schemaProperty.path("description").asString())
+                    .withFailMessage(
+                            "%s.%s should have a description in values.schema.json", rootValuesAlias, objectValue)
                     .isNotBlank();
         }
 
-        // `app.crds.enabled` installs and upgrades the CRDs, see `templates/crds.yaml`.
-        assertThat(appValues.get("crds"))
-                .isEqualTo(Map.of("enabled", true));
+        // `nodeSelector` has no default in `values.yaml`, so Helm keeps `nodeSelector: null` overrides
+        // instead of deleting them; `anyOf` allows both objects and `null`.
+        var nodeSelectorSchema = valuesSchema.at("/properties/%s/properties/nodeSelector".formatted(rootValuesAlias));
+        assertThat(nodeSelectorSchema.path("description").asString()).isNotBlank();
+        assertThat(nodeSelectorSchema.path("anyOf"))
+                .extracting(node -> node.path("type").asString())
+                .containsExactlyInAnyOrder("object", "null");
+        assertThat(nodeSelectorSchema.path("anyOf"))
+                .filteredOn(node -> Objects.equals(node.path("type").asString(), "object"))
+                .singleElement()
+                .satisfies(objectSchema -> assertThat(objectSchema
+                                .path("additionalProperties")
+                                .path("type")
+                                .asString())
+                        .isEqualTo("string"));
 
-        var crdsEnabledSchemaProperty = valuesSchema.at("/properties/%s/properties/crds/properties/enabled".formatted(
-                rootValuesAlias
-        ));
+        for (var listValue : LIST_VALUES) {
+            var schemaProperty = valuesSchema.at("/properties/%s/properties/%s".formatted(rootValuesAlias, listValue));
 
-        assertThat(crdsEnabledSchemaProperty.path("type").asText()).isEqualTo("boolean");
-        assertThat(crdsEnabledSchemaProperty.path("description").asText()).isNotBlank();
+            assertThat(schemaProperty.path("type").asString())
+                    .withFailMessage(
+                            "%s.%s should be typed as an array in values.schema.json", rootValuesAlias, listValue)
+                    .isEqualTo("array");
+
+            // These values have no `quarkus.helm.values` entry, so the description has to come from the schema.
+            assertThat(schemaProperty.path("description").asString())
+                    .withFailMessage(
+                            "%s.%s should have a description in values.schema.json", rootValuesAlias, listValue)
+                    .isNotBlank();
+        }
+
+        var crdsEnabledSchemaProperty =
+                valuesSchema.at("/properties/%s/properties/crds/properties/enabled".formatted(rootValuesAlias));
+
+        assertThat(crdsEnabledSchemaProperty.path("type").asString()).isEqualTo("boolean");
+        assertThat(crdsEnabledSchemaProperty.path("description").asString()).isNotBlank();
 
         // ./files/crds/
         // Helm installs `crds/` only on the first install and never upgrades it.
@@ -168,35 +232,48 @@ class HelmTest {
         assertThat(chartPath.resolve("crds")).doesNotExist();
 
         for (var crdName : CRD_NAMES) {
-            assertThat(chartPath.resolve("files/crds/%s-v1.yml".formatted(
-                    crdFullName(crdName)
-            ))).exists();
+            assertThat(chartPath.resolve("files/crds/%s-v1.yml".formatted(crdFullName(crdName))))
+                    .exists();
         }
 
         // ./templates/
         assertThat(chartPath.resolve("templates/crds.yaml")).exists();
+        assertThat(chartPath.resolve("templates/_helpers.tpl")).exists();
         assertThat(chartPath.resolve("templates/clusterrole.yaml")).exists();
-        assertThat(chartPath.resolve("templates/clusterrolebinding.yaml")).exists();
         assertThat(chartPath.resolve("templates/deployment.yaml")).exists();
-        // The namespaced Role that grants `create` on the password fingerprint key Secret
+        // The namespaced Role that grants `get` and `create` for the password fingerprint key Secret
         assertThat(chartPath.resolve("templates/role.yaml")).exists();
         assertThat(chartPath.resolve("templates/rolebinding.yaml")).exists();
         assertThat(chartPath.resolve("templates/service.yaml")).exists();
         assertThat(chartPath.resolve("templates/serviceaccount.yaml")).exists();
-        assertThat(chartPath.resolve("templates/validating-clusterrolebinding.yaml")).exists();
+        // `quarkus.operator-sdk.crd.validate: false`: its ClusterRole has a fixed name that another QOSDK chart also
+        // uses.
+        assertThat(chartPath.resolve("templates/clusterrolebinding.yaml")).doesNotExist();
+        assertThat(chartPath.resolve("templates/validating-clusterrolebinding.yaml"))
+                .doesNotExist();
+        assertThat(chartPath.resolve("templates/clusterrole.yaml"))
+                .content()
+                .doesNotContain("josdk-crd-validating-cluster-role");
 
         // The indent of each expression has to match the depth of its field in the Deployment.
         // A wrong `nindent` produces invalid YAML as soon as a user sets the value.
         assertThat(chartPath.resolve("templates/deployment.yaml"))
                 .content()
-                .contains("imagePullSecrets: {{- toYaml (.Values.app.imagePullSecrets | default list) | nindent 8 }}")
-                .contains("volumes: {{- toYaml (.Values.app.volumes | default list) | nindent 8 }}")
-                .contains("volumeMounts: {{- toYaml (.Values.app.volumeMounts | default list) | nindent 12 }}");
+                .contains("include \"postgresql-operator.validateValues\" .")
+                .contains(
+                        "type: {{ ((.Values.operator | default dict).strategy | default dict).type | default \"Recreate\" }}")
+                .contains("affinity: {{- toYaml (.Values.operator.affinity | default dict) | nindent 8 }}")
+                .contains("nodeSelector: {{- toYaml (.Values.operator.nodeSelector | default dict) | nindent 8 }}")
+                .contains("tolerations: {{- toYaml (.Values.operator.tolerations | default list) | nindent 8 }}")
+                .contains(
+                        "imagePullSecrets: {{- toYaml (.Values.operator.imagePullSecrets | default list) | nindent 8 }}")
+                .contains("volumes: {{- toYaml (.Values.operator.volumes | default list) | nindent 8 }}")
+                .contains("resources: {{- toYaml (.Values.operator.resources | default dict) | nindent 12 }}")
+                .contains("volumeMounts: {{- toYaml (.Values.operator.volumeMounts | default list) | nindent 12 }}");
 
         for (var crdName : CRD_NAMES) {
-            assertThat(chartPath.resolve("templates/%sreconciler-crd-role-binding.yaml".formatted(
-                    crdName
-            ))).exists();
+            assertThat(chartPath.resolve("templates/%s-crd-role-binding.yaml".formatted(controllerName(crdName))))
+                    .exists();
         }
 
         // 2. Prepare a temporary KubeConfig for the 'helm' CLI
@@ -205,45 +282,34 @@ class HelmTest {
 
         try {
             // 3. Install the Helm chart using 'helm install'
-            var releaseName = "helm-install-test-" + System.nanoTime();
-
-            var holder = new Object() {
-                int exitCode;
-            };
-            var installOutput = new StringBuilder();
+            var releaseName = "helm-install-test-%s".formatted(System.nanoTime());
 
             // The test-mode operator already applied the CRDs with the field manager `fabric8-kubernetes-client`.
             // Those CRDs have no Helm ownership metadata, so Helm 3 and Helm 4 refuse to install them as release
             // resources. Helm 4 also applies resources with server-side apply, which conflicts with that field manager
             // on `.spec.versions`.
             // `helmTemplate_rendersCrdsWithKeepPolicy` checks the CRDs of the chart instead.
-            ProcessBuilder.newBuilder(
-                            "helm",
-                            "install", releaseName, chartArchivePath().toAbsolutePath().toString(),
-                            "--set", "%s.crds.enabled=false".formatted(rootValuesAlias),
-                            "--set", rootValuesAlias + ".image=postgresql-operator:test"
-                    ).environment(Map.of(
-                            ENV_VAR_KUBECONFIG,
-                            kubeConfigPath.toAbsolutePath().toString()
-                    ))
-                    .exitCodeChecker(ec -> {
-                        holder.exitCode = ec;
-                        return true;
-                    })
-                    .error().redirect()
-                    .output()
-                    .consumeLinesWith(65536, line -> installOutput.append(line).append(System.lineSeparator()))
-                    .run();
+            try (var release = new HelmRelease(kubeConfigPath, releaseName)) {
+                var installResult = release.install(
+                        chartArchivePath(),
+                        CRDS_DISABLED[0],
+                        CRDS_DISABLED[1],
+                        "--set",
+                        "%s.image=postgresql-operator:test".formatted(rootValuesAlias));
 
-            var installExitCode = holder.exitCode;
-            assertThat(installExitCode)
-                    .withFailMessage("Helm install failed with output:\n" + installOutput)
-                    .isZero();
+                assertThat(installResult.exitCode())
+                        .withFailMessage(
+                                "Helm install failed with output:%n%s%n%s",
+                                installResult.stdout(), installResult.stderr())
+                        .isZero();
 
-            try {
                 // 4. Verify that the deployment is created in Kubernetes
                 await().atMost(Duration.ofSeconds(10)).untilAsserted(() -> {
-                    var deployment = kubernetesClient.apps().deployments().withName(chartName).get();
+                    var deployment = kubernetesClient
+                            .apps()
+                            .deployments()
+                            .withName(chartName)
+                            .get();
 
                     assertThat(deployment).isNotNull();
 
@@ -252,52 +318,47 @@ class HelmTest {
                             .isNotNull()
                             .satisfies(metadata -> assertThat(metadata.getLabels())
                                     .containsAllEntriesOf(Map.of(
-                                            "app.kubernetes.io/name", releaseName,
-                                            "app.kubernetes.io/managed-by", "Helm"
-                                    ))
-                            );
+                                            "app.kubernetes.io/name",
+                                            releaseName,
+                                            "app.kubernetes.io/managed-by",
+                                            "Helm")));
 
-                    assertThat(deployment.getSpec())
-                            .isNotNull()
-                            .satisfies(spec -> {
-                                var podSpec = spec.getTemplate().getSpec();
+                    assertThat(deployment.getSpec()).isNotNull().satisfies(spec -> {
+                        assertThat(spec.getReplicas()).isEqualTo(1);
+                        assertThat(spec.getStrategy()).isNotNull();
+                        assertThat(spec.getStrategy().getType()).isEqualTo("Recreate");
 
-                                assertThat(podSpec.getImagePullSecrets()).isEmpty();
-                                assertThat(podSpec.getVolumes()).isEmpty();
+                        var podSpec = spec.getTemplate().getSpec();
 
-                                // The baseline `kubernetes.yml` names the container, so Dekorate must
-                                // not add a second one.
-                                assertThat(podSpec.getContainers())
-                                        .singleElement()
-                                        .satisfies(container -> {
-                                            assertThat(container.getName()).isEqualTo(kubernetesName);
-                                            assertThat(container.getVolumeMounts()).isEmpty();
-                                        });
-                            });
+                        assertThat(podSpec.getNodeSelector()).isEmpty();
+                        assertThat(podSpec.getTolerations()).isEmpty();
+                        assertThat(podSpec.getImagePullSecrets()).isEmpty();
+                        assertThat(podSpec.getVolumes()).isEmpty();
+
+                        assertThat(podSpec.getContainers()).singleElement().satisfies(container -> {
+                            assertThat(container.getName()).isEqualTo(kubernetesName);
+                            assertThat(container.getImage()).isEqualTo("postgresql-operator:test");
+                            assertThat(container.getVolumeMounts()).isEmpty();
+                            var resources = container.getResources();
+                            assertThat(resources.getLimits())
+                                    .containsExactlyInAnyOrderEntriesOf(Map.of("memory", Quantity.parse("512Mi")));
+                            assertThat(resources.getRequests())
+                                    .containsExactlyInAnyOrderEntriesOf(Map.of(
+                                            "cpu", Quantity.parse("50m"),
+                                            "memory", Quantity.parse("300Mi")));
+                        });
+                    });
 
                     var selector = deployment.getSpec().getSelector();
 
-                    var pods = kubernetesClient.pods()
+                    var pods = kubernetesClient
+                            .pods()
                             .withLabelSelector(selector)
                             .list()
                             .getItems();
 
                     assertThat(pods).isNotEmpty();
                 });
-            } finally {
-                // 5. Cleanup the created resources using 'helm uninstall'
-                ProcessBuilder.newBuilder(
-                                "helm",
-                                "uninstall", releaseName
-                        ).environment(Map.of(
-                                ENV_VAR_KUBECONFIG,
-                                kubeConfigPath.toAbsolutePath().toString()
-                        ))
-                        .error().consumeLinesWith(
-                                8192,
-                                log::error
-                        )
-                        .run();
             }
         } finally {
             Files.deleteIfExists(kubeConfigPath);
@@ -305,70 +366,130 @@ class HelmTest {
     }
 
     @Test
-    @DisplayName("When the chart is rendered with volumes, the deployment should mount them")
-    void helmTemplate_rendersVolumes() throws IOException {
-        // given
-        var chartPath = chartPath();
-
-        assertThat(chartPath)
-                .withFailMessage("Helm chart not found at %s. Ensure that the chart is generated before running this test.", chartPath)
-                .exists();
-
-        var valuesPath = createTempValuesWithVolumes();
+    @DisplayName("When upgrading a RollingUpdate release to Recreate, the deployment should switch strategy")
+    void helmUpgrade_fromRollingUpdateToRecreate_switchesStrategy() throws IOException {
+        var kubeConfigPath = createTempKubeConfig();
 
         try {
+            var helm4 = isHelm4();
+            if (helm4) {
+                verifyUpgradeFromRollingUpdateToRecreate(
+                        kubeConfigPath, true, UpgradeApplyMode.SERVER_SIDE_WITH_MERGE_PATCH);
+                verifyUpgradeFromRollingUpdateToRecreate(
+                        kubeConfigPath, true, UpgradeApplyMode.SERVER_SIDE_TO_CLIENT_SIDE);
+            }
+            verifyUpgradeFromRollingUpdateToRecreate(kubeConfigPath, helm4, UpgradeApplyMode.CLIENT_SIDE);
+        } finally {
+            Files.deleteIfExists(kubeConfigPath);
+        }
+    }
+
+    private void verifyUpgradeFromRollingUpdateToRecreate(
+            Path kubeConfigPath, boolean helm4, UpgradeApplyMode applyMode) {
+        // given
+        // The test-mode operator already applied the CRDs, see `helmInstall_createsDeployment`.
+        // Each `helm upgrade` resets the values to the chart defaults, so it disables the CRDs again.
+        var chartPath = chartArchivePath();
+        var releaseName = "helm-upgrade-test-%s".formatted(System.nanoTime());
+        var installArgs = new ArrayList<>(List.of(
+                CRDS_DISABLED[0],
+                CRDS_DISABLED[1],
+                "--set",
+                "%s.image=postgresql-operator:test".formatted(rootValuesAlias),
+                "--set",
+                "%s.strategy.type=RollingUpdate".formatted(rootValuesAlias)));
+        if (helm4 && applyMode == UpgradeApplyMode.CLIENT_SIDE) {
+            installArgs.add("--server-side=false");
+        }
+
+        try (var release = new HelmRelease(kubeConfigPath, releaseName)) {
+            var installResult = release.install(chartPath, installArgs.toArray(String[]::new));
+
+            assertThat(installResult.exitCode())
+                    .withFailMessage(
+                            "Helm install failed with output:%n%s%n%s", installResult.stdout(), installResult.stderr())
+                    .isZero();
+
+            await().atMost(Duration.ofSeconds(10)).untilAsserted(() -> {
+                var deployment = kubernetesClient
+                        .apps()
+                        .deployments()
+                        .withName(kubernetesName)
+                        .get();
+
+                assertThat(deployment).isNotNull();
+                assertThat(deployment.getSpec().getStrategy()).isNotNull();
+                assertThat(deployment.getSpec().getStrategy().getType()).isEqualTo("RollingUpdate");
+                // Kubernetes defaults maxSurge/maxUnavailable when type is RollingUpdate.
+                assertThat(deployment.getSpec().getStrategy().getRollingUpdate())
+                        .isNotNull();
+            });
+
             // when
-            var renderedOutput = helmTemplate(
-                    "volumes-render-test",
-                    "--values", valuesPath.toAbsolutePath().toString()
-            );
+            var upgradeArgs = new ArrayList<>(List.of(
+                    "upgrade",
+                    releaseName,
+                    chartPath.toAbsolutePath().toString(),
+                    CRDS_DISABLED[0],
+                    CRDS_DISABLED[1],
+                    "--set",
+                    "%s.image=postgresql-operator:test".formatted(rootValuesAlias)));
+            if (applyMode == UpgradeApplyMode.SERVER_SIDE_TO_CLIENT_SIDE) {
+                upgradeArgs.add("--server-side=false");
+            }
+            var upgradeResult = runHelm(kubeConfigPath, upgradeArgs.toArray(String[]::new));
 
             // then
-            var deployments = renderedResources(renderedOutput, Deployment.class);
+            if (applyMode == UpgradeApplyMode.SERVER_SIDE_WITH_MERGE_PATCH) {
+                // Server-Side Apply keeps Kubernetes's unowned rollingUpdate default on the live Deployment.
+                assertThat(upgradeResult.exitCode()).isNotZero();
+                assertThat(upgradeResult.stderr())
+                        .contains("spec.strategy.rollingUpdate")
+                        .contains("Forbidden");
 
-            assertThat(deployments)
-                    .withFailMessage("The rendered chart must contain exactly one Deployment:%n%s", renderedOutput)
-                    .hasSize(1);
+                // Apply the merge patch documented in UPGRADING.md and retry the Server-Side Apply upgrade.
+                kubernetesClient
+                        .apps()
+                        .deployments()
+                        .withName(kubernetesName)
+                        .patch(
+                                PatchContext.of(PatchType.JSON_MERGE),
+                                "{\"spec\":{\"strategy\":{\"type\":\"Recreate\",\"rollingUpdate\":null}}}");
 
-            var deployment = deployments.getFirst();
+                var retryResult = runHelm(
+                        kubeConfigPath,
+                        "upgrade",
+                        releaseName,
+                        chartPath.toAbsolutePath().toString(),
+                        CRDS_DISABLED[0],
+                        CRDS_DISABLED[1],
+                        "--set",
+                        "%s.image=postgresql-operator:test".formatted(rootValuesAlias));
 
-            // The baseline `kubernetes.yml` must name the Deployment `quarkus.kubernetes.name`.
-            // Dekorate keeps a different name as a second Deployment.
-            assertThat(deployment.getMetadata().getName()).isEqualTo(kubernetesName);
+                assertThat(retryResult.exitCode())
+                        .withFailMessage(
+                                "Helm upgrade failed after clearing rollingUpdate:%n%s%n%s",
+                                retryResult.stdout(), retryResult.stderr())
+                        .isZero();
+            } else {
+                assertThat(upgradeResult.exitCode())
+                        .withFailMessage(
+                                "Client-side Helm upgrade failed with output:%n%s%n%s",
+                                upgradeResult.stdout(), upgradeResult.stderr())
+                        .isZero();
+            }
 
-            var podSpec = deployment.getSpec().getTemplate().getSpec();
+            var updatedDeployment = kubernetesClient
+                    .apps()
+                    .deployments()
+                    .withName(kubernetesName)
+                    .get();
 
-            assertThat(podSpec.getVolumes())
-                    .extracting(Volume::getName)
-                    .containsExactly("db-credentials", "aws-secrets");
-
-            // A Secrets Store CSI volume is the case that `adminSecretFileRef` was added for.
-            assertThat(podSpec.getVolumes())
-                    .filteredOn(volume -> Objects.equals(volume.getName(), "aws-secrets"))
-                    .singleElement()
-                    .satisfies(volume -> assertThat(volume.getCsi())
-                            .isNotNull()
-                            .satisfies(csi -> {
-                                assertThat(csi.getDriver()).isEqualTo("secrets-store.csi.k8s.io");
-                                assertThat(csi.getVolumeAttributes())
-                                        .containsEntry("secretProviderClass", "db-credentials");
-                            })
-                    );
-
-            assertThat(podSpec.getImagePullSecrets())
-                    .extracting(LocalObjectReference::getName)
-                    .containsExactly("my-registry-secret");
-
-            assertThat(podSpec.getContainers())
-                    .singleElement()
-                    .satisfies(container -> {
-                        assertThat(container.getName()).isEqualTo(kubernetesName);
-                        assertThat(container.getVolumeMounts())
-                                .extracting(VolumeMount::getMountPath)
-                                .containsExactly("/mnt/secrets", "/mnt/aws");
-                    });
-        } finally {
-            Files.deleteIfExists(valuesPath);
+            assertThat(updatedDeployment).isNotNull();
+            assertThat(updatedDeployment.getSpec().getStrategy()).isNotNull();
+            assertThat(updatedDeployment.getSpec().getStrategy().getType()).isEqualTo("Recreate");
+            assertThat(updatedDeployment.getSpec().getStrategy().getRollingUpdate())
+                    .isNull();
         }
     }
 
@@ -376,142 +497,261 @@ class HelmTest {
     @DisplayName("When the chart is rendered, it should contain each CRD with the Helm resource policy keep")
     void helmTemplate_rendersCrdsWithKeepPolicy() {
         // when
-        var renderedOutput = helmTemplate("crds-render-test");
+        var crds = itemsOf(render("crds-render-test"), CustomResourceDefinition.class);
 
         // then
-        var crds = renderedResources(renderedOutput, CustomResourceDefinition.class);
-
         assertThat(crds)
                 .extracting(crd -> crd.getMetadata().getName())
-                .containsExactlyInAnyOrderElementsOf(CRD_NAMES.stream()
-                        .map(HelmTest::crdFullName)
-                        .toList()
-                );
+                .containsExactlyInAnyOrderElementsOf(
+                        CRD_NAMES.stream().map(HelmTest::crdFullName).toList());
 
         // Without the annotation, `helm uninstall` deletes the CRDs and with them each custom resource.
-        assertThat(crds).allSatisfy(crd -> assertThat(crd.getMetadata().getAnnotations())
-                .containsEntry("helm.sh/resource-policy", "keep")
-        );
+        assertThat(crds)
+                .allSatisfy(crd -> assertThat(crd.getMetadata().getAnnotations())
+                        .containsEntry("helm.sh/resource-policy", "keep"));
     }
 
     @Test
     @DisplayName("When the chart is rendered with crds.enabled false, it should contain no CRD")
     void helmTemplate_withCrdsDisabled_rendersNoCrds() {
         // when
-        var renderedOutput = helmTemplate(
-                "crds-disabled-render-test",
-                "--set", "%s.crds.enabled=false".formatted(rootValuesAlias)
-        );
+        var crds = itemsOf(render("crds-disabled-render-test", CRDS_DISABLED), CustomResourceDefinition.class);
 
         // then
-        assertThat(renderedResources(renderedOutput, CustomResourceDefinition.class)).isEmpty();
+        assertThat(crds).isEmpty();
     }
 
     @Test
     @DisplayName("When the chart is rendered without crds.enabled, it should contain each CRD")
     void helmTemplate_withoutCrdsValue_rendersCrds() {
         // when
-        // `helm upgrade --reuse-values` from a chart without `app.crds` renders the chart with the old values.
+        // `helm upgrade --reuse-values` from a chart without `operator.crds` renders the chart with the old values.
         // `null` removes the value, the same as those old values.
-        var renderedOutput = helmTemplate(
-                "crds-value-missing-render-test",
-                "--set", "%s.crds=null".formatted(rootValuesAlias)
-        );
+        var crds = itemsOf(
+                render("crds-value-missing-render-test", "--set", "operator.crds=null"),
+                CustomResourceDefinition.class);
 
         // then
-        assertThat(renderedResources(renderedOutput, CustomResourceDefinition.class))
+        assertThat(crds)
                 .extracting(crd -> crd.getMetadata().getName())
-                .containsExactlyInAnyOrderElementsOf(CRD_NAMES.stream()
-                        .map(HelmTest::crdFullName)
-                        .toList()
-                );
+                .containsExactlyInAnyOrderElementsOf(
+                        CRD_NAMES.stream().map(HelmTest::crdFullName).toList());
     }
 
-    /// Renders the packaged chart with `helm template`.
-    /// `helm template` needs no cluster, and it validates the values against values.schema.json.
-    private String helmTemplate(String releaseName, String... arguments) {
-        var chartArchivePath = chartArchivePath();
+    @Test
+    @DisplayName("When operator.strategy.type is overridden, the deployment should render the configured strategy")
+    void helmTemplate_rendersStrategyOverride() throws IOException {
+        // given / when
+        var deployment = renderDeploymentWithValues("strategy-override-test", """
+                operator:
+                  strategy:
+                    type: RollingUpdate
+                """);
 
-        assertThat(chartArchivePath)
-                .withFailMessage(
-                        "Helm chart archive not found at %s. Package the chart before running this test.",
-                        chartArchivePath
-                )
-                .exists();
-
-        var command = new ArrayList<>(List.of(
-                "template", releaseName, chartArchivePath.toAbsolutePath().toString()
-        ));
-        command.addAll(List.of(arguments));
-
-        var holder = new Object() {
-            int exitCode;
-        };
-        var renderedOutput = new StringBuilder();
-
-        ProcessBuilder.newBuilder("helm", command)
-                .exitCodeChecker(ec -> {
-                    holder.exitCode = ec;
-                    return true;
-                })
-                .error().consumeLinesWith(8192, log::error)
-                .output()
-                .consumeLinesWith(65536, line -> renderedOutput.append(line).append(System.lineSeparator()))
-                .run();
-
-        assertThat(holder.exitCode)
-                .withFailMessage("Helm template failed, see the logged error output")
-                .isZero();
-
-        return renderedOutput.toString();
+        // then
+        assertThat(deployment.getSpec().getStrategy()).isNotNull();
+        assertThat(deployment.getSpec().getStrategy().getType()).isEqualTo("RollingUpdate");
     }
 
-    private <T> List<T> renderedResources(String renderedOutput, Class<T> type) {
-        return kubernetesClient.load(new ByteArrayInputStream(
-                        renderedOutput.getBytes(StandardCharsets.UTF_8)
-                ))
-                .items()
-                .stream()
-                .filter(type::isInstance)
-                .map(type::cast)
-                .toList();
+    @ParameterizedTest
+    @ValueSource(strings = {"""
+        operator:
+          strategy: null
+        """, """
+        operator:
+          strategy:
+            type: null
+        """})
+    @DisplayName("When operator.strategy or its type is null, the deployment should fall back to Recreate")
+    void helmTemplate_fallsBackToRecreateWhenStrategyIsNull(String valuesYaml) throws IOException {
+        // given / when
+        var deployment = renderDeploymentWithValues("strategy-null-test", valuesYaml);
+
+        // then
+        assertThat(deployment.getSpec().getStrategy()).isNotNull();
+        assertThat(deployment.getSpec().getStrategy().getType()).isEqualTo("Recreate");
     }
 
-    private static String crdFullName(String crdName) {
-        return "%ss.%s".formatted(crdName, CRD_GROUP);
+    @Test
+    @DisplayName("When operator.strategy.type is invalid, helm template should reject it")
+    void helmTemplate_rejectsInvalidStrategyType() throws IOException {
+        // given / when
+        var result = runHelmTemplateWithValues("strategy-invalid-test", """
+                operator:
+                  strategy:
+                    type: Invalid
+                """);
+
+        // then
+        assertThat(result.exitCode()).isNotZero();
+        assertThat(result.stderr()).containsAnyOf("/operator/strategy/type", "operator.strategy.type");
     }
 
-    /// The Gradle task `helmChart` copies the chart that the quarkus-helm extension generates,
-    /// and moves the CRDs from `crds/` to `files/crds/`.
-    /// For Gradle, it's build/helm-chart/postgresql-operator
-    private Path chartPath() {
-        return Paths.get("build", "helm-chart", chartName);
+    @ParameterizedTest
+    @ValueSource(strings = {"""
+        app:
+          replicas: 1
+        """, """
+        app: {}
+        """, """
+        # `helm upgrade --reuse-values` from 0.9.x: the 1.0.0 defaults under `operator` are gone.
+        app:
+          replicas: 1
+        operator: null
+        """})
+    @DisplayName("When legacy top-level app values are set, helm template should fail with an upgrade hint")
+    void helmTemplate_rejectsLegacyAppValues(String valuesYaml) throws IOException {
+        // given / when
+        var result = runHelmTemplateWithValues("legacy-app-test", valuesYaml);
+
+        // then
+        assertThat(result.exitCode()).isNotZero();
+        assertThat(result.stderr())
+                .contains("Helm values under 'app' moved to 'operator' in 1.0.0")
+                .contains("UPGRADING.md");
     }
 
-    /// The Gradle task `helmChartPackage` packages the chart.
-    /// The release pushes this file, so the tests that run `helm` use it too.
-    private Path chartArchivePath() {
-        var chartVersion = kubernetesClient.getKubernetesSerialization().unmarshal(
-                readChartYaml(),
-                new TypeReference<Map<String, Object>>() {
-                }
-        ).get("version");
+    @Test
+    @DisplayName("When legacy top-level app is explicitly set to null, helm template should succeed")
+    void helmTemplate_allowsNullLegacyAppValue() throws IOException {
+        // given / when
+        var deployment = renderDeploymentWithValues("legacy-app-null-test", """
+                app: null
+                """);
 
-        return Paths.get("build", "helm-chart", "%s-%s.tgz".formatted(chartName, chartVersion));
+        // then
+        assertThat(deployment.getMetadata().getLabels().get("app.kubernetes.io/name"))
+                .isEqualTo("legacy-app-null-test");
+        assertThat(deployment.getSpec().getStrategy().getType()).isEqualTo("Recreate");
     }
 
-    private String readChartYaml() {
-        try {
-            return Files.readString(chartPath().resolve("Chart.yaml"));
-        } catch (IOException e) {
-            throw new UncheckedIOException(e);
-        }
+    @Test
+    @DisplayName("When the target Kubernetes version is below 1.29, helm template should reject the chart")
+    void helmTemplate_rejectsUnsupportedKubeVersion() {
+        // given / when
+        var result = runHelmTemplate("kube-version-test", "--kube-version", "1.28.0");
+
+        // then
+        assertThat(result.exitCode()).isNotZero();
+        assertThat(result.stderr()).contains(">=1.29.0-0");
     }
 
-    private static Path createTempValuesWithVolumes() throws IOException {
-        var values =
-                """
-                app:
+    @Test
+    @DisplayName(
+            "When the chart is rendered with affinity, nodeSelector, and tolerations, the deployment should include them")
+    void helmTemplate_rendersPodScheduling() throws IOException {
+        // given / when
+        var deployment = renderDeploymentWithValues("scheduling-render-test", """
+                operator:
+                  affinity:
+                    nodeAffinity:
+                      requiredDuringSchedulingIgnoredDuringExecution:
+                        nodeSelectorTerms:
+                          - matchExpressions:
+                              - key: topology.kubernetes.io/zone
+                                operator: In
+                                values:
+                                  - eu-central-1a
+                  nodeSelector:
+                    disktype: ssd
+                    workload: operators
+                  tolerations:
+                    - key: dedicated
+                      operator: Equal
+                      value: operators
+                      effect: NoSchedule
+                    - key: node.kubernetes.io/unreachable
+                      operator: Exists
+                      effect: NoExecute
+                      tolerationSeconds: 300
+                """);
+
+        // then
+        var podSpec = deployment.getSpec().getTemplate().getSpec();
+
+        assertThat(podSpec.getAffinity()).isNotNull().satisfies(affinity -> {
+            assertThat(affinity.getNodeAffinity()).isNotNull();
+            var terms = affinity.getNodeAffinity()
+                    .getRequiredDuringSchedulingIgnoredDuringExecution()
+                    .getNodeSelectorTerms();
+            assertThat(terms)
+                    .singleElement()
+                    .satisfies(term -> assertThat(term.getMatchExpressions())
+                            .singleElement()
+                            .satisfies((NodeSelectorRequirement requirement) -> {
+                                assertThat(requirement.getKey()).isEqualTo("topology.kubernetes.io/zone");
+                                assertThat(requirement.getOperator()).isEqualTo("In");
+                                assertThat(requirement.getValues()).containsExactly("eu-central-1a");
+                            }));
+        });
+
+        assertThat(podSpec.getNodeSelector())
+                .containsExactlyInAnyOrderEntriesOf(Map.of("disktype", "ssd", "workload", "operators"));
+
+        assertThat(podSpec.getTolerations())
+                .hasSize(2)
+                .satisfiesExactly(
+                        (Toleration first) -> {
+                            assertThat(first.getKey()).isEqualTo("dedicated");
+                            assertThat(first.getOperator()).isEqualTo("Equal");
+                            assertThat(first.getValue()).isEqualTo("operators");
+                            assertThat(first.getEffect()).isEqualTo("NoSchedule");
+                            assertThat(first.getTolerationSeconds()).isNull();
+                        },
+                        (Toleration second) -> {
+                            assertThat(second.getKey()).isEqualTo("node.kubernetes.io/unreachable");
+                            assertThat(second.getOperator()).isEqualTo("Exists");
+                            assertThat(second.getEffect()).isEqualTo("NoExecute");
+                            assertThat(second.getTolerationSeconds()).isEqualTo(300L);
+                        });
+    }
+
+    @Test
+    @DisplayName(
+            "When affinity, nodeSelector, and tolerations are set to null, the deployment should render empty scheduling fields")
+    void helmTemplate_clearsPodSchedulingWhenNull() throws IOException {
+        // given / when
+        var deployment = renderDeploymentWithValues("scheduling-null-render-test", """
+                operator:
+                  affinity: null
+                  nodeSelector: null
+                  tolerations: null
+                """);
+
+        // then
+        var podSpec = deployment.getSpec().getTemplate().getSpec();
+
+        assertThat(podSpec.getAffinity())
+                .satisfiesAnyOf(affinity -> assertThat(affinity).isNull(), affinity -> {
+                    assertThat(affinity.getNodeAffinity()).isNull();
+                    assertThat(affinity.getPodAffinity()).isNull();
+                    assertThat(affinity.getPodAntiAffinity()).isNull();
+                });
+        assertThat(podSpec.getNodeSelector()).isEmpty();
+        assertThat(podSpec.getTolerations()).isEmpty();
+    }
+
+    @Test
+    @DisplayName("When nodeSelector contains a non-string value, helm template should reject it")
+    void helmTemplate_rejectsNonStringNodeSelectorValue() throws IOException {
+        // given / when
+        var result = runHelmTemplateWithValues("node-selector-invalid-test", """
+                operator:
+                  nodeSelector:
+                    rack: 42
+                """);
+
+        // then
+        assertThat(result.exitCode()).isNotZero();
+        assertThat(result.stderr()).containsAnyOf("/operator/nodeSelector/rack", "operator.nodeSelector.rack");
+    }
+
+    @Test
+    @DisplayName("When the chart is rendered with volumes, the deployment should mount them")
+    void helmTemplate_rendersVolumes() throws IOException {
+        // given / when
+        var deployment = renderDeploymentWithValues("volumes-render-test", """
+                operator:
                   image: postgresql-operator:test
                   imagePullSecrets:
                     - name: my-registry-secret
@@ -532,13 +772,535 @@ class HelmTest {
                     - name: aws-secrets
                       mountPath: /mnt/aws
                       readOnly: true
-                """;
+                """);
 
-        var path = Files.createTempFile("values-volumes-helm-test-", ".yaml");
+        // then
+        // The baseline `kubernetes.yml` must name the Deployment `quarkus.kubernetes.name`.
+        // Dekorate keeps a different name as a second Deployment.
+        assertThat(deployment.getMetadata().getName()).isEqualTo(kubernetesName);
 
-        Files.writeString(path, values);
+        var podSpec = deployment.getSpec().getTemplate().getSpec();
 
-        return path;
+        assertThat(podSpec.getVolumes()).extracting(Volume::getName).containsExactly("db-credentials", "aws-secrets");
+
+        // A Secrets Store CSI volume is the case that `adminSecretFileRef` was added for.
+        assertThat(podSpec.getVolumes())
+                .filteredOn(volume -> Objects.equals(volume.getName(), "aws-secrets"))
+                .singleElement()
+                .satisfies(volume -> assertThat(volume.getCsi()).isNotNull().satisfies(csi -> {
+                    assertThat(csi.getDriver()).isEqualTo("secrets-store.csi.k8s.io");
+                    assertThat(csi.getVolumeAttributes()).containsEntry("secretProviderClass", "db-credentials");
+                }));
+
+        assertThat(podSpec.getImagePullSecrets())
+                .extracting(LocalObjectReference::getName)
+                .containsExactly("my-registry-secret");
+
+        assertThat(podSpec.getContainers()).singleElement().satisfies(container -> {
+            assertThat(container.getName()).isEqualTo(kubernetesName);
+            assertThat(container.getImage()).isEqualTo("postgresql-operator:test");
+            assertThat(container.getVolumeMounts())
+                    .extracting(VolumeMount::getMountPath)
+                    .containsExactly("/mnt/secrets", "/mnt/aws");
+        });
+    }
+
+    @Test
+    @DisplayName("When the chart is rendered with custom resources, the deployment should include them")
+    void helmTemplate_rendersCustomResources() throws IOException {
+        // given / when: add a CPU limit (not in defaults) and override defaults
+        var deployment = renderDeploymentWithValues("resources-custom-render-test", """
+                operator:
+                  resources:
+                    limits:
+                      cpu: 1
+                      memory: 1Gi
+                    requests:
+                      cpu: 250m
+                """);
+
+        // then
+        assertThat(deployment.getSpec().getTemplate().getSpec().getContainers())
+                .singleElement()
+                .satisfies(container -> {
+                    var resources = container.getResources();
+                    assertThat(resources.getLimits())
+                            .containsExactlyInAnyOrderEntriesOf(Map.of(
+                                    "cpu", Quantity.parse("1"),
+                                    "memory", Quantity.parse("1Gi")));
+                    assertThat(resources.getRequests())
+                            .containsExactlyInAnyOrderEntriesOf(Map.of(
+                                    "cpu", Quantity.parse("250m"),
+                                    "memory", Quantity.parse("300Mi")));
+                });
+    }
+
+    @Test
+    @DisplayName("When limits are set to null, the deployment should omit limits while keeping default requests")
+    void helmTemplate_removesLimitsWhenNull() throws IOException {
+        // given / when
+        var deployment = renderDeploymentWithValues("resources-no-limits-render-test", """
+                operator:
+                  resources:
+                    limits: null
+                """);
+
+        // then
+        assertThat(deployment.getSpec().getTemplate().getSpec().getContainers())
+                .singleElement()
+                .satisfies(container -> {
+                    var resources = container.getResources();
+                    assertThat(resources.getLimits()).isEmpty();
+                    assertThat(resources.getRequests())
+                            .containsExactlyInAnyOrderEntriesOf(Map.of(
+                                    "cpu", Quantity.parse("50m"),
+                                    "memory", Quantity.parse("300Mi")));
+                });
+    }
+
+    @Test
+    @DisplayName("When resources are set to null, the deployment should clear requests and limits")
+    void helmTemplate_clearsResourcesWhenNull() throws IOException {
+        // given / when
+        var deployment = renderDeploymentWithValues("resources-empty-render-test", """
+                operator:
+                  resources: null
+                """);
+
+        // then
+        assertThat(deployment.getSpec().getTemplate().getSpec().getContainers())
+                .singleElement()
+                .satisfies(container -> {
+                    var resources = container.getResources();
+                    assertThat(resources.getLimits()).isEmpty();
+                    assertThat(resources.getRequests()).isEmpty();
+                });
+    }
+
+    @Test
+    @DisplayName(
+            "When the chart is rendered with the default values, every controller role should be bound cluster-wide")
+    void helmTemplate_bindsControllerRolesClusterWide() {
+        // when
+        var items = render("rbac-default-render-test", "--namespace", RELEASE_NAMESPACE);
+
+        // then
+        var operator = operatorSubject(items);
+        var clusterRoles = itemsOf(items, ClusterRole.class);
+        var bindings = itemsOf(items, ClusterRoleBinding.class);
+
+        assertThat(clusterRoles)
+                .extracting(role -> role.getMetadata().getName())
+                .containsExactlyInAnyOrderElementsOf(CRD_NAMES.stream()
+                        .map(crdName -> "%s-cluster-role".formatted(controllerName(crdName)))
+                        .toList());
+
+        assertThat(clusterRoles)
+                .filteredOn(role -> Objects.equals(
+                        role.getMetadata().getName(), "postgresqlclusterconnectionreconciler-cluster-role"))
+                .singleElement()
+                .satisfies(role -> assertThat(role.getRules())
+                        .filteredOn(rule -> rule.getResources().contains("secrets"))
+                        .singleElement()
+                        .satisfies(rule -> {
+                            assertThat(rule.getApiGroups()).containsExactly("");
+                            assertThat(rule.getResources()).containsExactly("secrets");
+                            assertThat(rule.getVerbs()).containsExactly("get");
+                        }));
+
+        // Without these bindings the operator cannot reconcile any CRD, yet its Pod still starts.
+        assertThat(bindings)
+                .extracting(binding -> binding.getMetadata().getName())
+                .containsExactlyInAnyOrderElementsOf(CRD_NAMES.stream()
+                        .map(crdName -> "%s-role-binding".formatted(controllerName(crdName)))
+                        .toList());
+
+        for (var crdName : CRD_NAMES) {
+            var clusterRole = "%s-cluster-role".formatted(controllerName(crdName));
+            var bindingName = "%s-role-binding".formatted(controllerName(crdName));
+
+            assertThat(bindings)
+                    .filteredOn(
+                            binding -> clusterRole.equals(binding.getRoleRef().getName()))
+                    .withFailMessage("The chart must bind %s cluster-wide", clusterRole)
+                    .singleElement()
+                    .satisfies(binding -> {
+                        assertThat(binding.getMetadata().getName()).isEqualTo(bindingName);
+                        assertThat(binding.getRoleRef().getKind()).isEqualTo("ClusterRole");
+                        assertThat(binding.getSubjects()).containsExactly(operator);
+                    });
+        }
+    }
+
+    @Test
+    @DisplayName(
+            "When the chart is rendered, the password fingerprint Role should grant get on the named Secret and create on Secrets")
+    void helmTemplate_grantsPasswordFingerprintSecretPermissions() {
+        // when
+        var items = render("rbac-fingerprint-render-test", "--namespace", RELEASE_NAMESPACE);
+
+        // then
+        assertPasswordFingerprintSecretPermissions(items, passwordFingerprintSecretName);
+    }
+
+    @Test
+    @DisplayName(
+            "When a custom password fingerprint Secret name is configured, both the Deployment and Role should use it")
+    void helmTemplate_usesCustomPasswordFingerprintSecretName() {
+        // given
+        var customSecretName = "custom-fingerprint-key";
+
+        // when
+        var items = render(
+                "rbac-fingerprint-custom-render-test",
+                "--namespace",
+                RELEASE_NAMESPACE,
+                "--set-string",
+                "%s.envs.POSTGRESQL_OPERATOR_PASSWORD_FINGERPRINT_SECRET_NAME=%s"
+                        .formatted(rootValuesAlias, customSecretName));
+
+        // then
+        assertPasswordFingerprintSecretPermissions(items, customSecretName);
+    }
+
+    private static void assertPasswordFingerprintSecretPermissions(List<HasMetadata> items, String expectedSecretName) {
+        var operator = operatorSubject(items);
+        var roles = itemsOf(items, Role.class);
+        var roleBindings = itemsOf(items, RoleBinding.class);
+        var deployments = itemsOf(items, Deployment.class);
+
+        assertThat(deployments).singleElement().satisfies(deployment -> {
+            assertThat(effectiveNamespace(deployment)).isEqualTo(RELEASE_NAMESPACE);
+            assertThat(deployment.getSpec().getTemplate().getSpec().getContainers())
+                    .singleElement()
+                    .satisfies(container -> assertThat(container.getEnv())
+                            .filteredOn(env -> Objects.equals(
+                                    env.getName(), "POSTGRESQL_OPERATOR_PASSWORD_FINGERPRINT_SECRET_NAME"))
+                            .singleElement()
+                            .satisfies(env -> assertThat(env.getValue()).isEqualTo(expectedSecretName)));
+        });
+
+        assertThat(roles)
+                .filteredOn(role -> Objects.equals(role.getMetadata().getName(), PASSWORD_FINGERPRINT_ROLE_NAME))
+                .singleElement()
+                .satisfies(role -> {
+                    assertThat(effectiveNamespace(role)).isEqualTo(RELEASE_NAMESPACE);
+                    assertThat(role.getRules()).hasSize(2);
+                    assertThat(role.getRules())
+                            .anySatisfy(rule -> {
+                                assertThat(rule.getApiGroups()).containsExactly("");
+                                assertThat(rule.getResources()).containsExactly("secrets");
+                                assertThat(rule.getResourceNames()).containsExactly(expectedSecretName);
+                                assertThat(rule.getVerbs()).containsExactly("get");
+                            })
+                            .anySatisfy(rule -> {
+                                assertThat(rule.getApiGroups()).containsExactly("");
+                                assertThat(rule.getResources()).containsExactly("secrets");
+                                assertThat(rule.getResourceNames()).isEmpty();
+                                assertThat(rule.getVerbs()).containsExactly("create");
+                            });
+                });
+
+        assertThat(roleBindings)
+                .filteredOn(binding -> Objects.equals(binding.getRoleRef().getKind(), "Role")
+                        && Objects.equals(binding.getRoleRef().getName(), PASSWORD_FINGERPRINT_ROLE_NAME))
+                .singleElement()
+                .satisfies(binding -> {
+                    assertThat(effectiveNamespace(binding)).isEqualTo(RELEASE_NAMESPACE);
+                    assertThat(binding.getSubjects()).containsExactly(operator);
+                });
+    }
+
+    @Test
+    @DisplayName(
+            "When the chart is rendered with a namespace list, every controller role should be bound in the listed namespaces only")
+    void helmTemplate_bindsControllerRolesInListedNamespaces() {
+        // given
+        var args = new ArrayList<>(List.of("--namespace", RELEASE_NAMESPACE));
+
+        for (var crdName : CRD_NAMES) {
+            args.add("--set-string");
+            // Helm splits a `--set` value at a comma, unless it is escaped.
+            args.add("%s.envs.QUARKUS_OPERATOR_SDK_CONTROLLERS_%s_NAMESPACES=%s-a\\,%s-b"
+                    .formatted(rootValuesAlias, controllerName(crdName).toUpperCase(Locale.ROOT), crdName, crdName));
+        }
+
+        // when
+        var items = render("rbac-namespaces-render-test", args.toArray(String[]::new));
+
+        // then
+        var operatorSubject = operatorSubject(items);
+        var roleBindings = itemsOf(items, RoleBinding.class);
+        var clusterRoleBindings = itemsOf(items, ClusterRoleBinding.class);
+        var deployments = itemsOf(items, Deployment.class);
+
+        assertThat(clusterRoleBindings)
+                .withFailMessage("The chart must not create any ClusterRoleBinding when namespaces are listed")
+                .isEmpty();
+
+        assertThat(deployments).hasSize(1);
+        var containers =
+                deployments.getFirst().getSpec().getTemplate().getSpec().getContainers();
+        assertThat(containers).hasSize(1);
+        var renderedEnv = containers.getFirst().getEnv().stream()
+                .filter(env -> env.getName() != null && env.getValue() != null)
+                .collect(Collectors.toMap(EnvVar::getName, EnvVar::getValue));
+        var runtimeConfig = new SmallRyeConfigBuilder()
+                .addDiscoveredConverters()
+                .withSources(new EnvConfigSource(renderedEnv, EnvConfigSource.ORDINAL))
+                .withMapping(RunTimeOperatorConfiguration.class)
+                .build()
+                .getConfigMapping(RunTimeOperatorConfiguration.class);
+
+        assertThat(operator.getRegisteredControllers())
+                .extracting(controller -> controller.getConfiguration().getName())
+                .containsExactlyInAnyOrderElementsOf(
+                        CRD_NAMES.stream().map(HelmTest::controllerName).toList());
+
+        for (var crdName : CRD_NAMES) {
+            var controllerName = controllerName(crdName);
+            var clusterRole = "%s-cluster-role".formatted(controllerName);
+            var expectedNamespaces = List.of("%s-a".formatted(crdName), "%s-b".formatted(crdName));
+
+            assertThat(Optional.ofNullable(runtimeConfig.controllers().get(controllerName))
+                            .flatMap(RunTimeControllerConfiguration::namespaces))
+                    .withFailMessage(
+                            "SmallRye Config must bind the rendered env var to registered controller %s",
+                            controllerName)
+                    .contains(expectedNamespaces);
+
+            assertThat(roleBindings)
+                    .filteredOn(
+                            binding -> clusterRole.equals(binding.getRoleRef().getName()))
+                    .allSatisfy(binding -> {
+                        assertThat(binding.getRoleRef().getKind()).isEqualTo("ClusterRole");
+                        assertThat(binding.getSubjects()).containsExactly(operatorSubject);
+                    })
+                    .extracting(binding -> binding.getMetadata().getNamespace())
+                    .containsExactlyInAnyOrderElementsOf(expectedNamespaces);
+        }
+    }
+
+    private static String effectiveNamespace(HasMetadata item) {
+        var namespace = item.getMetadata().getNamespace();
+        return namespace == null || namespace.isEmpty() ? RELEASE_NAMESPACE : namespace;
+    }
+
+    private static String controllerName(String crdName) {
+        return "postgresql%sreconciler".formatted(crdName);
+    }
+
+    /// Renders the chart with `helm template` and returns all rendered items.
+    /// `helm template` needs no cluster, and it validates the values against values.schema.json.
+    private List<HasMetadata> render(String releaseName, String... args) {
+        return parseRenderedItems(runHelmTemplate(releaseName, args));
+    }
+
+    private List<HasMetadata> parseRenderedItems(HelmResult result) {
+        assertThat(result.exitCode())
+                .withFailMessage("Helm template failed:%n%s", result.stderr())
+                .isZero();
+
+        if (!result.stderr().isBlank()) {
+            log.warn("Helm template stderr:{}{}", System.lineSeparator(), result.stderr());
+        }
+
+        return kubernetesClient
+                .load(new ByteArrayInputStream(result.stdout().getBytes(StandardCharsets.UTF_8)))
+                .items();
+    }
+
+    private HelmResult runHelmTemplate(String releaseName, String... args) {
+        var chartPath = chartArchivePath();
+
+        var command = new ArrayList<>(
+                List.of("template", releaseName, chartPath.toAbsolutePath().toString()));
+        var hasKubeVersion =
+                Arrays.stream(args).anyMatch(arg -> arg.equals("--kube-version") || arg.startsWith("--kube-version="));
+        if (!hasKubeVersion) {
+            command.add("--kube-version");
+            command.add(kubeVersion);
+        }
+        command.addAll(List.of(args));
+
+        return runHelm(Map.of(), command.toArray(String[]::new));
+    }
+
+    private static HelmResult runHelm(Path kubeConfigPath, String... args) {
+        return runHelm(
+                Map.of(ENV_VAR_KUBECONFIG, kubeConfigPath.toAbsolutePath().toString()), args);
+    }
+
+    private static HelmResult runHelm(Map<String, String> environment, String... args) {
+        var holder = new Object() {
+            int exitCode;
+        };
+        var stdout = new StringBuilder();
+        var stderr = new StringBuilder();
+
+        var builder = ProcessBuilder.newBuilder("helm", args);
+        if (!environment.isEmpty()) {
+            builder.environment(environment);
+        }
+        builder.exitCodeChecker(ec -> {
+                    holder.exitCode = ec;
+                    return true;
+                })
+                .error()
+                .consumeLinesWith(8192, line -> stderr.append(line).append(System.lineSeparator()))
+                .output()
+                .consumeLinesWith(65536, line -> stdout.append(line).append(System.lineSeparator()))
+                .run();
+
+        return new HelmResult(holder.exitCode, stdout.toString(), stderr.toString());
+    }
+
+    private static boolean isHelm4() {
+        var result = runHelm(Map.of(), "version", "--short");
+
+        assertThat(result.exitCode())
+                .withFailMessage("Helm version failed with output:%n%s%n%s", result.stdout(), result.stderr())
+                .isZero();
+
+        return result.stdout().trim().startsWith("v4.");
+    }
+
+    private record HelmResult(int exitCode, String stdout, String stderr) {}
+
+    private static final class HelmRelease implements AutoCloseable {
+        private final Path kubeConfigPath;
+        private final String releaseName;
+        private boolean helmLaunched;
+        private boolean installed;
+
+        private HelmRelease(Path kubeConfigPath, String releaseName) {
+            this.kubeConfigPath = kubeConfigPath;
+            this.releaseName = releaseName;
+        }
+
+        private HelmResult install(Path chartPath, String... extraArgs) {
+            var command = new ArrayList<>(
+                    List.of("install", releaseName, chartPath.toAbsolutePath().toString()));
+            command.addAll(List.of(extraArgs));
+
+            var result = runHelm(kubeConfigPath, command.toArray(String[]::new));
+            helmLaunched = true;
+            installed = result.exitCode() == 0;
+            return result;
+        }
+
+        @Override
+        public void close() {
+            if (!helmLaunched) {
+                return;
+            }
+            var uninstallResult = runHelm(kubeConfigPath, "uninstall", releaseName, "--wait");
+            if (installed) {
+                assertThat(uninstallResult.exitCode())
+                        .withFailMessage(
+                                "Helm uninstall failed with output:%n%s%n%s",
+                                uninstallResult.stdout(), uninstallResult.stderr())
+                        .isZero();
+            }
+        }
+    }
+
+    private enum UpgradeApplyMode {
+        SERVER_SIDE_WITH_MERGE_PATCH,
+        SERVER_SIDE_TO_CLIENT_SIDE,
+        CLIENT_SIDE
+    }
+
+    private static <T extends HasMetadata> List<T> itemsOf(List<HasMetadata> items, Class<T> type) {
+        return items.stream().filter(type::isInstance).map(type::cast).toList();
+    }
+
+    /// The ServiceAccount of the operator, as the subject of a binding.
+    private static Subject operatorSubject(List<HasMetadata> items) {
+        var serviceAccounts = itemsOf(items, ServiceAccount.class);
+        var deployments = itemsOf(items, Deployment.class);
+
+        assertThat(serviceAccounts).hasSize(1);
+        assertThat(deployments).hasSize(1);
+
+        var serviceAccountName = serviceAccounts.getFirst().getMetadata().getName();
+        var podSpec = deployments.getFirst().getSpec().getTemplate().getSpec();
+
+        assertThat(podSpec.getServiceAccountName()).isEqualTo(serviceAccountName);
+
+        return new SubjectBuilder()
+                .withKind("ServiceAccount")
+                .withName(serviceAccountName)
+                .withNamespace(RELEASE_NAMESPACE)
+                .build();
+    }
+
+    private static String crdFullName(String crdName) {
+        return "%ss.%s".formatted(crdName, CRD_GROUP);
+    }
+
+    /// The Gradle task `helmChart` copies the chart that the quarkus-helm extension generates,
+    /// and moves the CRDs from `crds/` to `files/crds/`.
+    /// For Gradle, it's build/helm-chart/postgresql-operator
+    private Path chartPath() {
+        var chartPath = Paths.get("build", "helm-chart", chartName);
+
+        assertThat(chartPath)
+                .withFailMessage(
+                        "Helm chart not found at %s. Ensure that the chart is generated before running this test.",
+                        chartPath)
+                .exists();
+
+        return chartPath;
+    }
+
+    /// The Gradle task `helmChartPackage` packages the chart.
+    /// The release pushes this file, so the tests that run `helm` use it too.
+    private Path chartArchivePath() {
+        var chartVersion = kubernetesClient
+                .getKubernetesSerialization()
+                .unmarshal(readChartYaml(), new TypeReference<Map<String, Object>>() {})
+                .get("version");
+        var chartArchivePath = Paths.get("build", "helm-chart", "%s-%s.tgz".formatted(chartName, chartVersion));
+
+        assertThat(chartArchivePath)
+                .withFailMessage(
+                        "Helm chart archive not found at %s. Package the chart before running this test.",
+                        chartArchivePath)
+                .exists();
+
+        return chartArchivePath;
+    }
+
+    private String readChartYaml() {
+        try {
+            return Files.readString(chartPath().resolve("Chart.yaml"));
+        } catch (IOException e) {
+            throw new UncheckedIOException(e);
+        }
+    }
+
+    /// Renders the chart with `helm template` using inline values YAML and returns its only Deployment.
+    private Deployment renderDeploymentWithValues(String releaseName, String valuesYaml) throws IOException {
+        var deployments =
+                itemsOf(parseRenderedItems(runHelmTemplateWithValues(releaseName, valuesYaml)), Deployment.class);
+
+        assertThat(deployments)
+                .withFailMessage("The rendered chart must contain exactly one Deployment")
+                .hasSize(1);
+
+        return deployments.getFirst();
+    }
+
+    private HelmResult runHelmTemplateWithValues(String releaseName, String valuesYaml) throws IOException {
+        var valuesPath = Files.createTempFile("values-helm-test-", ".yaml");
+        try {
+            Files.writeString(valuesPath, valuesYaml);
+            return runHelmTemplate(
+                    releaseName, "--values", valuesPath.toAbsolutePath().toString());
+        } finally {
+            Files.deleteIfExists(valuesPath);
+        }
     }
 
     private Path createTempKubeConfig() throws IOException {

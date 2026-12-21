@@ -1,20 +1,21 @@
 package it.aboutbits.postgresql.core;
 
-import org.jooq.Field;
-import org.jooq.QueryPart;
-import org.jooq.SQLDialect;
-import org.jspecify.annotations.NullMarked;
-import org.junit.jupiter.api.DisplayName;
-import org.junit.jupiter.api.Nested;
-import org.junit.jupiter.api.Test;
-
-import java.util.List;
-
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.jooq.impl.DSL.field;
 import static org.jooq.impl.DSL.sql;
 import static org.jooq.impl.DSL.unquotedName;
 import static org.jooq.impl.DSL.using;
+
+import java.sql.SQLException;
+import java.util.List;
+import org.jooq.Field;
+import org.jooq.QueryPart;
+import org.jooq.SQLDialect;
+import org.jooq.exception.DataAccessException;
+import org.jspecify.annotations.NullMarked;
+import org.junit.jupiter.api.DisplayName;
+import org.junit.jupiter.api.Nested;
+import org.junit.jupiter.api.Test;
 
 @NullMarked
 class SQLUtilTest {
@@ -219,5 +220,58 @@ class SQLUtilTest {
 
     private static List<Object> bindValues(QueryPart queryPart) {
         return using(SQLDialect.POSTGRES).extractBindValues(queryPart);
+    }
+
+    @Nested
+    class HasSqlState {
+        @Test
+        @DisplayName("when the exception is an SQLException with the SQLSTATE, should return true")
+        void whenTopLevelMatch_shouldReturnTrue() {
+            // given
+            var exception = new SQLException("missing", "3D000");
+
+            // when / then
+            assertThat(SQLUtil.hasSqlState(exception, "3D000")).isTrue();
+        }
+
+        @Test
+        @DisplayName("when a cause is an SQLException with the SQLSTATE, should return true")
+        void whenCauseMatch_shouldReturnTrue() {
+            // given
+            var exception = new DataAccessException("wrapped", new SQLException("missing", "3D000"));
+
+            // when / then
+            assertThat(SQLUtil.hasSqlState(exception, "3D000")).isTrue();
+        }
+
+        @Test
+        @DisplayName("when the SQLException has another SQLSTATE, should return false")
+        void whenOtherSqlState_shouldReturnFalse() {
+            // given
+            var exception = new DataAccessException("wrapped", new SQLException("denied", "42501"));
+
+            // when / then
+            assertThat(SQLUtil.hasSqlState(exception, "3D000")).isFalse();
+        }
+
+        @Test
+        @DisplayName("when the SQLException has no SQLSTATE, should return false")
+        void whenNullSqlState_shouldReturnFalse() {
+            // given
+            var exception = new SQLException("no state");
+
+            // when / then
+            assertThat(SQLUtil.hasSqlState(exception, "3D000")).isFalse();
+        }
+
+        @Test
+        @DisplayName("when no SQLException is in the chain, should return false")
+        void whenNoSqlException_shouldReturnFalse() {
+            // given
+            var exception = new IllegalStateException("plain", new RuntimeException("cause"));
+
+            // when / then
+            assertThat(SQLUtil.hasSqlState(exception, "3D000")).isFalse();
+        }
     }
 }

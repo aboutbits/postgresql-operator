@@ -1,0 +1,107 @@
+name: Shared Gradle cache layers
+description: >-
+  Adds a second cache layer on top of the one setup-gradle manages, so a job can have both its own
+  history and another job's fresh output at once.
+
+  setup-gradle restores exactly one Gradle Home entry, and its restore keys try a job's own older
+  entries before any other job's newer one. That forces a choice: either a job keeps its own history
+  (and never sees what the producing job just compiled) or every job shares one key (and then the
+  test jobs get an exact hit, skip saving, and their `test` task results never enter the cache, so an
+  unchanged push re-runs the whole suite). Two layers avoid the choice: the per-job entry keeps the
+  history, and this layer carries the fresh compile output and dependencies over it. Both are plain
+  tar extractions into the same directory and build cache entries are content-addressed, so the
+  overlay is additive.
+
+  Restore this AFTER setup-gradle, so the fresh layer wins over the stale copies.
+
+inputs:
+  mode:
+    description: "'save' in the producing job (after its build), 'restore' in the consuming jobs."
+    required: true
+
+outputs:
+  deps-cache-hit:
+    description: "'true' when Restore the dependency layer hit the exact key, empty or 'false' otherwise."
+    value: ${{ steps.restore-deps.outputs.cache-hit }}
+
+runs:
+  using: composite
+  steps:
+    # Small and keyed per commit: this is what lets a consumer load the producer's
+    # compilation instead of repeating it. Check the exact key first without restore-keys so a
+    # branch-local prefix match never shadows an exact hit on main (which lookup-compile skips
+    # re-saving).
+    - name: Restore the compile layer
+      id: restore-compile
+      if: inputs.mode == 'restore'
+      uses: actions/cache/restore@v6
+      with:
+        path: ~/.gradle/caches/build-cache-1
+        key: gradle-shared-build-cache-${{ runner.os }}-${{ runner.arch }}-${{ github.sha }}
+
+    - name: Restore the compile layer fallback
+      if: inputs.mode == 'restore' && steps.restore-compile.outputs.cache-hit != 'true'
+      uses: actions/cache/restore@v6
+      with:
+        path: ~/.gradle/caches/build-cache-1
+        key: gradle-shared-build-cache-${{ runner.os }}-${{ runner.arch }}-${{ github.sha }}
+        restore-keys: gradle-shared-build-cache-${{ runner.os }}-${{ runner.arch }}-
+
+    # Large but rarely rewritten, so it is keyed by the dependency declarations and Gradle wrapper
+    # properties rather than the commit. A consumer's own history covers every dependency except the
+    # ones a push just added, which is exactly what this layer is for, and what `--offline` would
+    # otherwise fail on. Check the exact key first without restore-keys so a branch-local prefix
+    # match never shadows an exact hit on main (which lookup-deps skips re-saving).
+    - name: Restore the dependency layer
+      id: restore-deps
+      if: inputs.mode == 'restore'
+      uses: actions/cache/restore@v6
+      with:
+        path: ~/.gradle/caches/modules-2
+        key: gradle-shared-deps-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('gradle.properties', 'gradle/libs.versions.toml', 'gradle/wrapper/gradle-wrapper.properties', 'settings.gradle.kts', '**/build.gradle.kts') }}
+
+    - name: Restore the dependency layer fallback
+      if: inputs.mode == 'restore' && steps.restore-deps.outputs.cache-hit != 'true'
+      uses: actions/cache/restore@v6
+      with:
+        path: ~/.gradle/caches/modules-2
+        key: gradle-shared-deps-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('gradle.properties', 'gradle/libs.versions.toml', 'gradle/wrapper/gradle-wrapper.properties', 'settings.gradle.kts', '**/build.gradle.kts') }}
+        restore-keys: gradle-shared-deps-${{ runner.os }}-${{ runner.arch }}-
+
+    # Look up exact keys before saving so unchanged runs skip tarring and compressing caches that
+    # already exist.
+    - name: Check the compile layer cache
+      id: lookup-compile
+      if: inputs.mode == 'save'
+      continue-on-error: true
+      uses: actions/cache/restore@v6
+      with:
+        path: ~/.gradle/caches/build-cache-1
+        key: gradle-shared-build-cache-${{ runner.os }}-${{ runner.arch }}-${{ github.sha }}
+        lookup-only: true
+
+    - name: Save the compile layer
+      if: inputs.mode == 'save' && steps.lookup-compile.outputs.cache-hit != 'true'
+      continue-on-error: true
+      uses: actions/cache/save@v6
+      with:
+        path: ~/.gradle/caches/build-cache-1
+        key: gradle-shared-build-cache-${{ runner.os }}-${{ runner.arch }}-${{ github.sha }}
+
+    - name: Check the dependency layer cache
+      id: lookup-deps
+      if: inputs.mode == 'save'
+      continue-on-error: true
+      uses: actions/cache/restore@v6
+      with:
+        path: ~/.gradle/caches/modules-2
+        key: gradle-shared-deps-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('gradle.properties', 'gradle/libs.versions.toml', 'gradle/wrapper/gradle-wrapper.properties', 'settings.gradle.kts', '**/build.gradle.kts') }}
+        lookup-only: true
+
+    - name: Save the dependency layer
+      if: inputs.mode == 'save' && steps.lookup-deps.outputs.cache-hit != 'true'
+      continue-on-error: true
+      uses: actions/cache/save@v6
+      with:
+        path: ~/.gradle/caches/modules-2
+        key: gradle-shared-deps-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('gradle.properties', 'gradle/libs.versions.toml', 'gradle/wrapper/gradle-wrapper.properties', 'settings.gradle.kts', '**/build.gradle.kts') }}

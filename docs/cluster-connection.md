@@ -3,7 +3,7 @@
 The `ClusterConnection` Custom Resource Definition (CRD) defines the connection details for a PostgreSQL cluster.  
 It specifies the host, port, database, and the credentials to use for administrative operations.
 
-Other Custom Resources (like `Database`, `Role`, `Schema`, `Grant`, `DefaultPrivilege`) reference a specific target PostgreSQL cluster using `clusterRef` on which to execute the operations.
+Other Custom Resources (like `Database`, `Role`, `Schema`, `Extension`, `Grant`, `DefaultPrivilege`) reference a specific target PostgreSQL cluster using `clusterRef` on which to execute the operations.
 
 ## Spec
 
@@ -53,7 +53,7 @@ The file must contain JSON with the following fields:
 
 The file must be accessible inside the operator Pod at the path in `adminSecretFileRef.path`.
 
-The Helm chart exposes the `app.volumes` and `app.volumeMounts` values for this.  
+The Helm chart exposes the `operator.volumes` and `operator.volumeMounts` values for this.  
 Both take the raw Kubernetes syntax, so any volume source that provides a file works.
 
 The value of `adminSecretFileRef.path` is the `mountPath` plus the name of the file. The volume source decides the file name:
@@ -75,6 +75,7 @@ The admin role does not need to be a superuser. This makes the operator usable w
 | `Role`                       | `CREATEROLE`                                                                                                              |
 | `Database`                   | `CREATEDB`, and `SET` on the `owner` role if the `Database` has an `owner`                                                |
 | `Schema`, `DefaultPrivilege` | Ownership of, or the matching privileges on, the target objects                                                           |
+| `Extension`                  | Create: superuser, or `CREATE` on the database for an extension that its control file marks `trusted`, or only the privileges of the install script for an extension whose control file sets `superuser = false`, plus `CREATE` on the database when its control file names a schema that does not exist yet. Update, move and drop: ownership of the extension. An update also needs a superuser, or `CREATE` on the database for a `trusted` extension, or only the privileges of the update script for `superuser = false`, and a move `CREATE` on the new schema. A move of a `trusted` extension also needs a superuser, as its objects belong to the bootstrap superuser |
 | `Grant`                      | Ownership of the target objects, the granted privileges `WITH GRANT OPTION`, or `INHERIT` on their owner role (see below) |
 
 The `owner` of a `Database` is set with `ALTER DATABASE ... OWNER TO`. PostgreSQL requires that the admin can `SET ROLE` to the new owner.  
@@ -184,7 +185,7 @@ stringData:
 Then mount it through the chart values:
 
 ```yaml
-app:
+operator:
   volumes:
     - name: db-credentials
       secret:
@@ -221,7 +222,7 @@ spec:
 Then mount it through the chart values:
 
 ```yaml
-app:
+operator:
   volumes:
     - name: db-credentials
       csi:
