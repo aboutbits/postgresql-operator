@@ -76,10 +76,11 @@ public class RoleReconciler extends BaseReconciler<Role, RoleStatus> implements 
 
         if (clusterConnectionOptional.isEmpty()) {
             status.updatePhase(CRPhase.PENDING)
-                    .setMessage("The specified ClusterConnection does not exist or is not ready yet [resource=%s/%s]"
-                            .formatted(
-                                    getResourceNamespaceOrOwn(resource, clusterRef.getNamespace()),
-                                    clusterRef.getName()));
+                    .setMessage(
+                            "The specified ClusterConnection does not exist or is not ready yet [spec.clusterRef=%s/%s]"
+                                    .formatted(
+                                            getResourceNamespaceOrOwn(resource, clusterRef.getNamespace()),
+                                            clusterRef.getName()));
 
             return UpdateControl.patchStatus(resource).rescheduleAfter(Duration.ofSeconds(60));
         }
@@ -154,8 +155,11 @@ public class RoleReconciler extends BaseReconciler<Role, RoleStatus> implements 
         var clusterConnectionOptional = getReferencedClusterConnection(kubernetesClient, resource, clusterRef);
 
         if (clusterConnectionOptional.isEmpty()) {
-            status.setMessage("The specified ClusterConnection no longer exists or is not ready yet [resource=%s/%s]"
-                    .formatted(getResourceNamespaceOrOwn(resource, clusterRef.getNamespace()), clusterRef.getName()));
+            status.setMessage(
+                    "The specified ClusterConnection no longer exists or is not ready yet [spec.clusterRef=%s/%s]"
+                            .formatted(
+                                    getResourceNamespaceOrOwn(resource, clusterRef.getNamespace()),
+                                    clusterRef.getName()));
 
             context.getClient().resource(resource).patchStatus();
 

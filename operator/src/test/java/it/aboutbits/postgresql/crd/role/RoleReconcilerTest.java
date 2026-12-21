@@ -256,7 +256,10 @@ class RoleReconcilerTest {
             assertThat(role.getStatus()).isNotNull();
 
             assertThat(role.getStatus().getPhase()).isEqualTo(CRPhase.PENDING);
-            assertThat(role.getStatus().getMessage()).startsWith("The specified ClusterConnection does not exist");
+            assertThat(role.getStatus().getMessage())
+                    .isEqualTo(
+                            "The specified ClusterConnection does not exist or is not ready yet [spec.clusterRef=%s/%s]"
+                                    .formatted(kubernetesClient.getNamespace(), missingClusterName));
             assertThat(role.getStatus().getLastProbeTime()).isAfter(now);
             assertThat(role.getStatus().getLastPhaseTransitionTime()).isNull();
         } finally {

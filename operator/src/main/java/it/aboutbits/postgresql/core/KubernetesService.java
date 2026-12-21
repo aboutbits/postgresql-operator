@@ -35,9 +35,8 @@ public final class KubernetesService {
             var credentials = getSecretRefCredentials(kubernetesClient, secretRef, defaultNamespace);
             if (credentials.username() == null) {
                 var secretNamespace = getSecretNamespace(secretRef, defaultNamespace);
-                throw new IllegalStateException(
-                        "The Secret reference is missing required data username [secret.namespace=%s, secret.name=%s]"
-                                .formatted(secretNamespace, secretRef.getName()));
+                throw new IllegalStateException("The Secret reference is missing required data username [secret=%s/%s]"
+                        .formatted(secretNamespace, secretRef.getName()));
             }
 
             return credentials;
@@ -83,20 +82,20 @@ public final class KubernetesService {
                 .get();
 
         if (secret == null) {
-            throw new IllegalStateException("Secret reference not found [secret.namespace=%s, secret.name=%s]"
-                    .formatted(secretNamespace, secretName));
+            throw new IllegalStateException(
+                    "Secret reference not found [secret=%s/%s]".formatted(secretNamespace, secretName));
         }
 
         if (!secret.getType().equals(SECRET_TYPE_BASIC_AUTH)) {
             throw new IllegalArgumentException(
-                    "The Secret reference is of the wrong type [secret.namespace=%s, secret.name=%s, expected.secret.type=%s, actual.secret.type=%s]"
-                            .formatted(secretNamespace, secretName, SECRET_TYPE_BASIC_AUTH, secret.getType()));
+                    "The Secret reference is of the wrong type [secret=%s/%s, actualType=%s, expectedType=%s]"
+                            .formatted(secretNamespace, secretName, secret.getType(), SECRET_TYPE_BASIC_AUTH));
         }
 
         var data = secret.getData();
         if (data == null || data.isEmpty()) {
-            throw new IllegalStateException("The Secret reference has no data set [secret.namespace=%s, secret.name=%s]"
-                    .formatted(secretNamespace, secretName));
+            throw new IllegalStateException(
+                    "The Secret reference has no data set [secret=%s/%s]".formatted(secretNamespace, secretName));
         }
 
         var usernameBase64 = data.get(SECRET_DATA_BASIC_AUTH_USERNAME_KEY);
@@ -104,9 +103,8 @@ public final class KubernetesService {
 
         var passwordBase64 = data.get(SECRET_DATA_BASIC_AUTH_PASSWORD_KEY);
         if (passwordBase64 == null) {
-            throw new IllegalStateException(
-                    "The Secret reference is missing required data password [secret.namespace=%s, secret.name=%s]"
-                            .formatted(secretNamespace, secretName));
+            throw new IllegalStateException("The Secret reference is missing required data password [secret=%s/%s]"
+                    .formatted(secretNamespace, secretName));
         }
         var password = decodeSecretValue(passwordBase64);
 

@@ -46,10 +46,11 @@ public class SchemaReconciler extends BaseReconciler<Schema, CRStatus> implement
 
         if (clusterConnectionOptional.isEmpty()) {
             status.updatePhase(CRPhase.PENDING)
-                    .setMessage("The specified ClusterConnection does not exist or is not ready yet [resource=%s/%s]"
-                            .formatted(
-                                    getResourceNamespaceOrOwn(resource, clusterRef.getNamespace()),
-                                    clusterRef.getName()));
+                    .setMessage(
+                            "The specified ClusterConnection does not exist or is not ready yet [spec.clusterRef=%s/%s]"
+                                    .formatted(
+                                            getResourceNamespaceOrOwn(resource, clusterRef.getNamespace()),
+                                            clusterRef.getName()));
 
             return UpdateControl.patchStatus(resource).rescheduleAfter(Duration.ofSeconds(60));
         }
@@ -80,11 +81,11 @@ public class SchemaReconciler extends BaseReconciler<Schema, CRStatus> implement
         var name = resource.getMetadata().getName();
 
         log.info(
-                "{}ing Schema [resource={}/{}, spec.name={}, status.phase={}]",
-                spec.getReclaimPolicy().toValue(),
+                "Deleting Schema [resource={}/{}, spec.name={}, spec.reclaimPolicy={}, status.phase={}]",
                 namespace,
                 name,
                 spec.getName(),
+                spec.getReclaimPolicy().toValue(),
                 status.getPhase());
 
         if (status.getPhase() != CRPhase.DELETING) {
@@ -109,8 +110,11 @@ public class SchemaReconciler extends BaseReconciler<Schema, CRStatus> implement
         var clusterConnectionOptional = getReferencedClusterConnection(kubernetesClient, resource, clusterRef);
 
         if (clusterConnectionOptional.isEmpty()) {
-            status.setMessage("The specified ClusterConnection no longer exists or is not ready yet [resource=%s/%s]"
-                    .formatted(getResourceNamespaceOrOwn(resource, clusterRef.getNamespace()), clusterRef.getName()));
+            status.setMessage(
+                    "The specified ClusterConnection no longer exists or is not ready yet [spec.clusterRef=%s/%s]"
+                            .formatted(
+                                    getResourceNamespaceOrOwn(resource, clusterRef.getNamespace()),
+                                    clusterRef.getName()));
 
             context.getClient().resource(resource).patchStatus();
 
@@ -181,8 +185,8 @@ public class SchemaReconciler extends BaseReconciler<Schema, CRStatus> implement
         schemaService.changeSchemaOwner(tx, spec);
 
         status.updatePhase(CRPhase.READY)
-                .setMessage(
-                        "Schema owner changed [previousOwner=%s, newOwner=%s]".formatted(currentOwner, expectedOwner));
+                .setMessage("Schema owner changed [previousOwner=%s, spec.owner=%s]"
+                        .formatted(currentOwner, expectedOwner));
 
         return UpdateControl.patchStatus(resource);
     }

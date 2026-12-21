@@ -58,7 +58,7 @@ public abstract class BaseReconciler<CR extends CustomResource<?, S> & Named, S 
         //noinspection ConstantConditions
         if (clusterConnection == null) {
             log.error(
-                    "The specified ClusterConnection does not exist [resource={}/{}]",
+                    "The specified ClusterConnection does not exist [spec.clusterRef={}/{}]",
                     connectionNamespace,
                     connectionName);
 
@@ -71,7 +71,7 @@ public abstract class BaseReconciler<CR extends CustomResource<?, S> & Named, S 
         //noinspection ConstantConditions
         if (status == null) {
             log.warn(
-                    "The specified ClusterConnection has not been probed yet [resource={}/{}]",
+                    "The specified ClusterConnection has not been probed yet [spec.clusterRef={}/{}]",
                     connectionNamespace,
                     connectionName);
 
@@ -83,7 +83,7 @@ public abstract class BaseReconciler<CR extends CustomResource<?, S> & Named, S 
 
         if (!Objects.equals(currentPhase, expectedPhase)) {
             log.warn(
-                    "The specified ClusterConnection is not ready yet [resource={}/{}, status.phase={}]",
+                    "The specified ClusterConnection is not ready yet [spec.clusterRef={}/{}, currentPhase={}]",
                     connectionNamespace,
                     connectionName,
                     currentPhase);
@@ -94,7 +94,7 @@ public abstract class BaseReconciler<CR extends CustomResource<?, S> & Named, S 
         // READY of an older generation says nothing about the current spec.
         if (status.getObservedGeneration() != clusterConnection.getMetadata().getGeneration()) {
             log.warn(
-                    "The specified ClusterConnection changed and has not been probed again yet [resource={}/{}, status.observedGeneration={}, metadata.generation={}]",
+                    "The specified ClusterConnection changed and has not been probed again yet [spec.clusterRef={}/{}, observedGeneration={}, generation={}]",
                     connectionNamespace,
                     connectionName,
                     status.getObservedGeneration(),
@@ -120,11 +120,11 @@ public abstract class BaseReconciler<CR extends CustomResource<?, S> & Named, S 
     }
 
     public String databaseDoesNotExistMessage(CR resource, String database) {
-        return "The database does not exist [database=%s, resource=%s/%s]"
+        return "The database does not exist [resource=%s/%s, spec.database=%s]"
                 .formatted(
-                        database,
                         resource.getMetadata().getNamespace(),
-                        resource.getMetadata().getName());
+                        resource.getMetadata().getName(),
+                        database);
     }
 
     /// A dropped database holds nothing, but a database that was renamed or moved to another server keeps what the

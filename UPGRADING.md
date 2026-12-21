@@ -22,6 +22,7 @@ Up to `0.9.x`, `helm upgrade` does not update the CRDs: apply the listed CRDs fi
 | [`clusterRef` is immutable](#clusterref-is-immutable) | You move resources to another `ClusterConnection` | Info |
 | [No line breaks in `Database` and `Role` names](#no-line-breaks-in-database-and-role-names) | You create such a name | Info |
 | [Defaults in the CRDs](#defaults-in-the-crds) | You set optional fields to `null` | Info |
+| [New keys in status and log messages](#new-keys-in-status-and-log-messages) | Alerts or scripts match the text of `status.message` or of log lines | Info |
 
 In short:
 
@@ -179,6 +180,35 @@ A `Role`, `Grant` or `DefaultPrivilege` has no `reclaimPolicy`: its delete drops
 
 The CRDs now declare the default of each optional field that has one, such as `reclaimPolicy: Retain`, `passwordEncryption: scram-sha-256`, the `Role` flags and the `Extension` cascade flags.
 `kubectl explain` and `kubectl get -o yaml` show them, and a `null` value gets the default.
+
+### New keys in status and log messages
+
+The keys in the brackets of status and log messages now follow one rule: a value from the CRD has its CRD path as key, a reference to one object is `key=namespace/name`, and any other value has a camelCase name.
+The keys also have one order: `resource` first, then the values from the spec and the references, and `status.phase` and `message` last.
+A current value stands just before its target value, also when the target is a spec value, as in `installedSchema=…, spec.schema=…`.
+Update alerts or scripts that match these texts:
+
+| Before | After |
+| --- | --- |
+| `[resource=ns/name]` for the referenced `ClusterConnection` | `[spec.clusterRef=ns/name]` |
+| `secret.namespace=ns, secret.name=name` | `secret=ns/name` |
+| `secret.name=name` alone, when the operator namespace is unknown | `secretName=name` |
+| `expected.secret.type=…, actual.secret.type=…` | `actualType=…, expectedType=…` |
+| `newOwner` | `spec.owner` |
+| `objectType`, `allowedPrivilegesForObjectType` | `spec.objectType`, `allowedPrivileges` |
+| `database` | `spec.database` |
+| `extension`, and `schema` and `version` from the spec, in `Extension` messages | `spec.name`, `spec.schema`, `spec.version` |
+| `newSchema` and `newVersion` in `Extension` messages | `spec.schema` and `spec.version` |
+| The schema of the installed extension as `schema` or `previousSchema` | `installedSchema` |
+| `previousVersion` in the `Extension` update log, and `version` in the log `Adopting Extension` | `installedVersion` |
+| `status.phase`, `status.observedGeneration`, `metadata.generation` of the referenced `ClusterConnection` in "The specified ClusterConnection …" logs | `currentPhase`, `observedGeneration`, `generation` |
+| `version` in "The version is not available on the server" | `requestedVersion` |
+| `defaultVersion=…, installedVersion=…` | `installedVersion=…, defaultVersion=…` |
+| `resource=ns/name` at the end of `Extension` and "database does not exist" messages | `resource=ns/name` first |
+| `Retaining Database …` (also `Schema`, `Extension`) | `Deleting Database […, spec.reclaimPolicy=Retain, …]` |
+| `Deleteing Database …` (also `Schema`, `Extension`) | `Deleting Database […, spec.reclaimPolicy=Delete, …]` |
+
+`resource=ns/name` still names the resource that the message belongs to.
 
 ## 0.8.x to 0.9.0
 

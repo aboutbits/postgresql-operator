@@ -87,7 +87,7 @@ public class PasswordFingerprintService {
         var namespace = kubernetesClient.getNamespace();
         if (namespace == null) {
             throw new IllegalStateException(
-                    "Cannot determine the operator namespace to store the password fingerprint key Secret [secret.name=%s]"
+                    "Cannot determine the operator namespace to store the password fingerprint key Secret [secretName=%s]"
                             .formatted(secretName));
         }
 
@@ -114,10 +114,7 @@ public class PasswordFingerprintService {
                         .resource(newSecret)
                         .create();
 
-                log.info(
-                        "Created password fingerprint key Secret [secret.namespace={}, secret.name={}]",
-                        namespace,
-                        secretName);
+                log.info("Created password fingerprint key Secret [secret={}/{}]", namespace, secretName);
             } catch (KubernetesClientException e) {
                 if (e.getCode() != HttpURLConnection.HTTP_CONFLICT) {
                     throw e;
@@ -132,7 +129,7 @@ public class PasswordFingerprintService {
         var keyBase64 = data == null ? null : data.get(SECRET_DATA_KEY);
         if (keyBase64 == null || keyBase64.isBlank()) {
             throw new IllegalStateException(
-                    "The password fingerprint key Secret is missing required data '%s' [secret.namespace=%s, secret.name=%s]"
+                    "The password fingerprint key Secret is missing required data '%s' [secret=%s/%s]"
                             .formatted(SECRET_DATA_KEY, namespace, secretName));
         }
 

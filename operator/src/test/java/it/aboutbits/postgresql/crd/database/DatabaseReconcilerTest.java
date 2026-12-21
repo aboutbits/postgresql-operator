@@ -1,5 +1,6 @@
 package it.aboutbits.postgresql.crd.database;
 
+import static it.aboutbits.postgresql._support.LogCapture.mentions;
 import static it.aboutbits.postgresql._support.testdata.base.TestUtil.breakClusterConnection;
 import static it.aboutbits.postgresql._support.testdata.base.TestUtil.restoreClusterConnection;
 import static it.aboutbits.postgresql.core.ReclaimPolicy.DELETE;
@@ -8,6 +9,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 
 import io.fabric8.kubernetes.client.KubernetesClient;
 import io.quarkus.test.junit.QuarkusTest;
+import it.aboutbits.postgresql._support.LogCapture;
 import it.aboutbits.postgresql._support.testdata.base.TestUtil;
 import it.aboutbits.postgresql._support.testdata.persisted.Given;
 import it.aboutbits.postgresql.core.CRPhase;
@@ -131,6 +133,41 @@ class DatabaseReconcilerTest {
         assertThat(updatedDatabase.getStatus().getPhase()).isEqualTo(CRPhase.READY);
         assertThat(updatedDatabase.getStatus().getMessage()).isNull();
         assertThat(databaseService.fetchDatabaseOwner(dsl, database.getSpec())).isEqualTo(initialOwner);
+    }
+
+    @Test
+    @DisplayName("When a Database with reclaimPolicy Retain is deleted, the log should name the reclaim policy")
+    void deleteDatabase_retain_logsReclaimPolicy() {
+        // given
+        var clusterConnection = given.one()
+                .clusterConnection()
+                .withName("test-connection-database-delete-log")
+                .returnFirst();
+
+        var database = given.one()
+                .database()
+                .withClusterConnectionName(clusterConnection.getMetadata().getName())
+                .withReclaimPolicy(RETAIN)
+                .returnFirst();
+
+        // when
+        try (var logCapture = new LogCapture(DatabaseReconciler.class)) {
+            kubernetesClient
+                    .resources(Database.class)
+                    .resource(database)
+                    .withTimeout(5, TimeUnit.SECONDS)
+                    .delete();
+
+            // then
+            assertThat(logCapture.records())
+                    .anyMatch(r -> mentions(
+                            r,
+                            "Deleting Database [resource=%s/%s, spec.name=%s, spec.reclaimPolicy=Retain, status.phase=READY]"
+                                    .formatted(
+                                            database.getMetadata().getNamespace(),
+                                            database.getMetadata().getName(),
+                                            database.getSpec().getName())));
+        }
     }
 
     private Database applyDatabase(Database database) {
