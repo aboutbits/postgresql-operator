@@ -1,5 +1,6 @@
 package it.aboutbits.postgresql.crd.schema;
 
+import io.fabric8.generator.annotation.Default;
 import io.fabric8.generator.annotation.Required;
 import io.fabric8.generator.annotation.ValidationRule;
 import it.aboutbits.postgresql.core.ReclaimPolicy;
@@ -14,6 +15,10 @@ import org.jspecify.annotations.Nullable;
 @NullMarked
 public class SchemaSpec {
     @Required
+    @ValidationRule(
+            value = "self == oldSelf",
+            message =
+                    "The Schema clusterRef is immutable. Another ClusterConnection would leave the object on the old server without an owner: delete the Schema and create it again.")
     private ResourceRef clusterRef = new ResourceRef();
 
     @Required
@@ -33,7 +38,7 @@ public class SchemaSpec {
     private String name = "";
 
     /// Whether the schema should be retained or deleted when the [Schema] CR instance is deleted.
-    @io.fabric8.generator.annotation.Nullable
+    @Default("Retain")
     private ReclaimPolicy reclaimPolicy = ReclaimPolicy.RETAIN;
 
     /// The owner of the schema.

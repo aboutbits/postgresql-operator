@@ -27,6 +27,10 @@ import org.jspecify.annotations.Nullable;
 @NullMarked
 public class GrantSpec {
     @Required
+    @ValidationRule(
+            value = "self == oldSelf",
+            message =
+                    "The Grant clusterRef is immutable. Another ClusterConnection would leave the object on the old server without an owner: delete the Grant and create it again.")
     private ResourceRef clusterRef = new ResourceRef();
 
     /// The database to grant privileges on for this role.

@@ -3,6 +3,7 @@ package it.aboutbits.postgresql.crd.clusterconnection;
 import com.fasterxml.jackson.annotation.JsonSetter;
 import com.fasterxml.jackson.annotation.Nulls;
 import io.fabric8.crdv2.generator.v1.SchemaCustomizer;
+import io.fabric8.generator.annotation.Default;
 import io.fabric8.generator.annotation.Max;
 import io.fabric8.generator.annotation.Min;
 import io.fabric8.generator.annotation.Required;
@@ -44,7 +45,7 @@ public class ClusterConnectionSpec {
     @io.fabric8.generator.annotation.Nullable
     private @Nullable FileRef adminSecretFileRef;
 
-    @io.fabric8.generator.annotation.Nullable
+    @Default("{}")
     @JsonSetter(nulls = Nulls.SKIP)
     private Map<String, String> parameters = new HashMap<>();
 }

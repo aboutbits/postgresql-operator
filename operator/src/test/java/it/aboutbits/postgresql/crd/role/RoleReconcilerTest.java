@@ -2,7 +2,9 @@ package it.aboutbits.postgresql.crd.role;
 
 import static it.aboutbits.postgresql._support.LogCapture.mentions;
 import static it.aboutbits.postgresql._support.testdata.base.TestDataCreator.randomKubernetesNameSuffix;
+import static it.aboutbits.postgresql._support.testdata.base.TestUtil.breakClusterConnection;
 import static it.aboutbits.postgresql._support.testdata.base.TestUtil.deleteWithoutFinalizer;
+import static it.aboutbits.postgresql._support.testdata.base.TestUtil.restoreClusterConnection;
 import static it.aboutbits.postgresql.core.KubernetesService.SECRET_DATA_BASIC_AUTH_PASSWORD_KEY;
 import static it.aboutbits.postgresql.core.infrastructure.persistence.Tables.PG_ROLES;
 import static org.assertj.core.api.Assertions.assertThat;
@@ -455,17 +457,19 @@ class RoleReconcilerTest {
                 .withClusterConnectionName(clusterConnection.getMetadata().getName())
                 .returnFirst();
 
-        var clusterRef = role.getSpec().getClusterRef();
+        var comment = role.getSpec().getComment();
 
-        // and: the ClusterConnection is not available for a while
-        clusterRef.setName("non-existing-cc");
+        // and: the ClusterConnection is not available for a while, and a spec change starts a reconcile
+        breakClusterConnection(kubernetesClient, clusterConnection);
+        role.getSpec().setComment("pending");
 
         var pendingRole = applyRole(role);
 
         assertThat(pendingRole.getStatus().getPhase()).isEqualTo(CRPhase.PENDING);
 
-        // when: the ClusterConnection is available again
-        clusterRef.setName(clusterConnection.getMetadata().getName());
+        // when: the ClusterConnection is available again, and the spec is back to the reconciled one
+        restoreClusterConnection(kubernetesClient, clusterConnection);
+        role.getSpec().setComment(comment);
 
         var updatedRole = applyRole(role);
 
@@ -1130,14 +1134,12 @@ class RoleReconcilerTest {
         var reconciled = patchRoleWithNull(
                 role, "/spec/flags/inherit", "/spec/flags/connectionLimit", "/spec/flags/inRole", "/spec/flags/role");
 
-        // then: the API server removes a null for a primitive flag, and stores a null for a list
+        // then: the API server replaces each null with the CRD default of the flag
         var storedFlags = (Map<?, ?>) Objects.requireNonNull(storedSpec(role).get("flags"));
-        assertThat(storedFlags.containsKey("inherit")).isFalse();
-        assertThat(storedFlags.containsKey("connectionLimit")).isFalse();
-        assertThat(storedFlags.containsKey("inRole")).isTrue();
-        assertThat(storedFlags.get("inRole")).isNull();
-        assertThat(storedFlags.containsKey("role")).isTrue();
-        assertThat(storedFlags.get("role")).isNull();
+        assertThat(storedFlags.get("inherit")).isEqualTo(true);
+        assertThat(storedFlags.get("connectionLimit")).isEqualTo(-1);
+        assertThat(storedFlags.get("inRole")).isEqualTo(List.of());
+        assertThat(storedFlags.get("role")).isEqualTo(List.of());
 
         // and: the role gets the defaults
         assertThat(reconciled.getStatus().getPhase()).isEqualTo(CRPhase.READY);
@@ -1172,10 +1174,11 @@ class RoleReconcilerTest {
         // when
         var reconciled = patchRoleWithNull(role, "/spec/flags");
 
-        // then: the API server stores the null
-        var spec = storedSpec(role);
-        assertThat(spec.containsKey("flags")).isTrue();
-        assertThat(spec.get("flags")).isNull();
+        // then: the API server replaces the null with the CRD default of the flags
+        var storedFlags = (Map<?, ?>) Objects.requireNonNull(storedSpec(role).get("flags"));
+        assertThat(storedFlags.get("connectionLimit")).isEqualTo(-1);
+        assertThat(storedFlags.get("inherit")).isEqualTo(true);
+        assertThat(storedFlags.get("superuser")).isEqualTo(false);
 
         // and: the role gets the default flags
         assertThat(reconciled.getStatus().getPhase()).isEqualTo(CRPhase.READY);

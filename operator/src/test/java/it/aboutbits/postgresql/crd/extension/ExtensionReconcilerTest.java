@@ -387,26 +387,24 @@ class ExtensionReconcilerTest {
             // given
             var testDatabase = givenTestDatabase();
 
-            var extension = given.one()
+            // The clusterRef is immutable, so the Extension points to a ClusterConnection that comes later.
+            var extensionConnectionName = "late-cluster-connection";
+
+            // when: the ClusterConnection is not available yet
+            var pendingExtension = given.one()
                     .extension()
-                    .withClusterConnectionName(testDatabase.clusterConnectionName())
+                    .withClusterConnectionName(extensionConnectionName)
                     .withDatabase(testDatabase.database())
                     .returnFirst();
-
-            var clusterRef = extension.getSpec().getClusterRef();
-
-            // when: the ClusterConnection is not available for a while
-            clusterRef.setName("non-existing-cc");
-
-            var pendingExtension = applyExtension(extension);
 
             // then
             assertThat(pendingExtension.getStatus().getPhase()).isEqualTo(CRPhase.PENDING);
 
-            // when: the ClusterConnection is available again
-            clusterRef.setName(testDatabase.clusterConnectionName());
+            // when: the ClusterConnection is available
+            given.one().clusterConnection().withName(extensionConnectionName).returnFirst();
 
-            var readyExtension = applyExtension(extension);
+            // The operator retries a PENDING resource after 60 seconds; a spec change starts the reconcile now.
+            var readyExtension = touchAndApply(pendingExtension);
 
             // then
             assertThat(readyExtension.getStatus().getPhase()).isEqualTo(CRPhase.READY);
@@ -1237,16 +1235,23 @@ class ExtensionReconcilerTest {
             // given
             var testDatabase = givenTestDatabase();
 
+            // A second ClusterConnection to the same server, which the test deletes and creates again.
+            // The clusterRef of the Extension is immutable, so the test cannot point it elsewhere.
+            var extensionConnection = given.one().clusterConnection().returnFirst();
+            var extensionConnectionName = extensionConnection.getMetadata().getName();
+
             var extension = given.one()
                     .extension()
-                    .withClusterConnectionName(testDatabase.clusterConnectionName())
+                    .withClusterConnectionName(extensionConnectionName)
                     .withDatabase(testDatabase.database())
                     .withReclaimPolicy(DELETE)
                     .returnFirst();
 
-            extension.getSpec().getClusterRef().setName("non-existing-cc");
-
-            applyExtension(extension);
+            kubernetesClient
+                    .resources(ClusterConnection.class)
+                    .resource(extensionConnection)
+                    .withTimeout(5, TimeUnit.SECONDS)
+                    .delete();
 
             // when
             extensionResource(extension).delete();
@@ -1258,7 +1263,10 @@ class ExtensionReconcilerTest {
             assertThat(fetchInstalledExtension(testDatabase, "hstore")).isPresent();
 
             // when: the ClusterConnection is available again
-            editSpec(extension, spec -> spec.getClusterRef().setName(testDatabase.clusterConnectionName()));
+            given.one().clusterConnection().withName(extensionConnectionName).returnFirst();
+
+            // The operator retries a waiting delete after 60 seconds; a spec change starts the cleanup now.
+            editSpec(extension, spec -> spec.setDropCascade(true));
 
             // then: the delete finishes and drops the extension
             waitUntilGone(extension);

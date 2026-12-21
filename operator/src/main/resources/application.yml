@@ -70,7 +70,7 @@ quarkus:
   helm:
     app-version: ${quarkus.application.version}
     type: application
-    kube-version: ">=1.29.0-0"
+    kube-version: ">=1.30.0-0"
     name: ${quarkus.kubernetes.name}
     description: AboutBits PostgreSQL Operator Helm Chart
     # Keep the map-system-properties flag below on false, else it will map all ${ENV_VARS} we define in the application.yml or application-prod.yml files.

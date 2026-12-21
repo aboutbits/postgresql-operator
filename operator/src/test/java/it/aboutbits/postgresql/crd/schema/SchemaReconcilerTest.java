@@ -1,7 +1,10 @@
 package it.aboutbits.postgresql.crd.schema;
 
+import static it.aboutbits.postgresql._support.testdata.base.TestUtil.breakClusterConnection;
 import static it.aboutbits.postgresql._support.testdata.base.TestUtil.dropDatabase;
+import static it.aboutbits.postgresql._support.testdata.base.TestUtil.restoreClusterConnection;
 import static it.aboutbits.postgresql.core.ReclaimPolicy.DELETE;
+import static it.aboutbits.postgresql.core.ReclaimPolicy.RETAIN;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.jooq.impl.DSL.currentCatalog;
 import static org.jooq.impl.DSL.name;
@@ -110,17 +113,17 @@ class SchemaReconcilerTest {
                 .withReclaimPolicy(DELETE)
                 .returnFirst();
 
-        var clusterRef = schema.getSpec().getClusterRef();
-
-        // and: the ClusterConnection is not available for a while
-        clusterRef.setName("non-existing-cc");
+        // and: the ClusterConnection is not available for a while, and a spec change starts a reconcile
+        breakClusterConnection(kubernetesClient, clusterConnectionDb);
+        schema.getSpec().setReclaimPolicy(RETAIN);
 
         var pendingSchema = applySchema(schema);
 
         assertThat(pendingSchema.getStatus().getPhase()).isEqualTo(CRPhase.PENDING);
 
-        // when: the ClusterConnection is available again
-        clusterRef.setName(clusterConnectionDb.getMetadata().getName());
+        // when: the ClusterConnection is available again, and the spec is back to the reconciled one
+        restoreClusterConnection(kubernetesClient, clusterConnectionDb);
+        schema.getSpec().setReclaimPolicy(DELETE);
 
         var updatedSchema = applySchema(schema);
 

@@ -223,12 +223,16 @@ class ClusterConnectionReconcilerTest {
         var clusterConnection = given.one()
                 .clusterConnection()
                 .withName("test-connection-null-parameters")
+                .withApplicationName("null-parameters-test")
                 .returnFirst();
 
         var namespace = clusterConnection.getMetadata().getNamespace();
         var name = clusterConnection.getMetadata().getName();
 
-        // when: a JSON patch stores the null, as a manifest with an empty value does
+        // precondition: the parameters are not empty, so that the null patch changes the spec and starts a reconcile
+        assertThat(clusterConnection.getSpec().getParameters()).isNotEmpty();
+
+        // when: a JSON patch sets the null, as a manifest with an empty value does
         var patched = kubernetesClient
                 .resources(ClusterConnection.class)
                 .inNamespace(namespace)
@@ -239,7 +243,7 @@ class ClusterConnectionReconcilerTest {
 
         var generation = patched.getMetadata().getGeneration();
 
-        // precondition: the API server stores the null
+        // precondition: the API server replaces the null with the CRD default, an empty map
         var stored = kubernetesClient
                 .genericKubernetesResources(patched.getApiVersion(), patched.getKind())
                 .inNamespace(namespace)
@@ -248,8 +252,7 @@ class ClusterConnectionReconcilerTest {
 
         var storedSpec = (Map<?, ?>)
                 Objects.requireNonNull(stored.getAdditionalProperties().get("spec"));
-        assertThat(storedSpec.containsKey("parameters")).isTrue();
-        assertThat(storedSpec.get("parameters")).isNull();
+        assertThat(storedSpec.get("parameters")).isEqualTo(Map.of());
 
         // then
         //noinspection ConstantConditions

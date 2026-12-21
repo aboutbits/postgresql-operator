@@ -25,6 +25,10 @@ import org.jspecify.annotations.Nullable;
 @NullMarked
 public class DefaultPrivilegeSpec {
     @Required
+    @ValidationRule(
+            value = "self == oldSelf",
+            message =
+                    "The DefaultPrivilege clusterRef is immutable. Another ClusterConnection would leave the object on the old server without an owner: delete the DefaultPrivilege and create it again.")
     private ResourceRef clusterRef = new ResourceRef();
 
     /// The database to grant default privileges on for this role.

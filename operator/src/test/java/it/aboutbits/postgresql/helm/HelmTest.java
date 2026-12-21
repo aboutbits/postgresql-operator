@@ -125,7 +125,7 @@ class HelmTest {
                 Files.newInputStream(chartPath.resolve("Chart.yaml")), new TypeReference<Map<String, Object>>() {});
 
         assertThat(chartMetadata.get("name")).isEqualTo(chartName);
-        assertThat(chartMetadata.get("kubeVersion")).isEqualTo(">=1.29.0-0");
+        assertThat(chartMetadata.get("kubeVersion")).isEqualTo(">=1.30.0-0");
 
         // ./values.yaml
         var values = serialization.unmarshal(
@@ -853,14 +853,14 @@ class HelmTest {
     }
 
     @Test
-    @DisplayName("When the target Kubernetes version is below 1.29, helm template should reject the chart")
+    @DisplayName("When the target Kubernetes version is below 1.30, helm template should reject the chart")
     void helmTemplate_rejectsUnsupportedKubeVersion() {
         // given / when
-        var result = runHelmTemplate("kube-version-test", "--kube-version", "1.28.0");
+        var result = runHelmTemplate("kube-version-test", "--kube-version", "1.29.0");
 
         // then
         assertThat(result.exitCode()).isNotZero();
-        assertThat(result.stderr()).contains(">=1.29.0-0");
+        assertThat(result.stderr()).contains(">=1.30.0-0");
     }
 
     @Test
@@ -1341,10 +1341,10 @@ class HelmTest {
     /// `helm install` does, without a connection to a cluster.
     ///
     /// The dry run checks the `kubeVersion` of the chart against the Kubernetes version that Helm was built
-    /// for, and `helm install` has no `--kube-version`. Helm 3.13 is built for Kubernetes 1.28, so the test
-    /// is skipped before Helm 3.14.
+    /// for, and `helm install` has no `--kube-version`. Helm 3.14 is built for Kubernetes 1.29, so the test
+    /// is skipped before Helm 3.15.
     private String renderNotes(String releaseName, String... args) {
-        assumeTrue(helmVersionIsAtLeast(3, 14), "The client-side dry run of the notes needs Helm 3.14 or later");
+        assumeTrue(helmVersionIsAtLeast(3, 15), "The client-side dry run of the notes needs Helm 3.15 or later");
 
         var command = new ArrayList<>(List.of(
                 "install", releaseName, chartArchivePath().toAbsolutePath().toString(), "--dry-run=client"));

@@ -1,6 +1,8 @@
 package it.aboutbits.postgresql.crd.defaultprivilege;
 
+import static it.aboutbits.postgresql._support.testdata.base.TestUtil.breakClusterConnection;
 import static it.aboutbits.postgresql._support.testdata.base.TestUtil.dropDatabase;
+import static it.aboutbits.postgresql._support.testdata.base.TestUtil.restoreClusterConnection;
 import static it.aboutbits.postgresql.core.Privilege.CREATE;
 import static it.aboutbits.postgresql.core.Privilege.EXECUTE;
 import static it.aboutbits.postgresql.core.Privilege.MAINTAIN;
@@ -1823,18 +1825,18 @@ class DefaultPrivilegeReconcilerTest {
                 .withPrivileges(USAGE)
                 .returnFirst();
 
-        var clusterRef = defaultPrivilege.getSpec().getClusterRef();
-
-        // and: the ClusterConnection is not available for a while
-        clusterRef.setName("non-existing-cc");
+        // and: the ClusterConnection is not available for a while, and a spec change starts a reconcile
+        breakClusterConnection(kubernetesClient, clusterConnectionDb);
+        defaultPrivilege.getSpec().setPrivileges(List.of(USAGE, CREATE));
 
         var pendingDefaultPrivilege =
                 applyDefaultPrivilege(defaultPrivilege, dp -> dp.getStatus().getObservedGeneration() >= 2L);
 
         assertThat(pendingDefaultPrivilege.getStatus().getPhase()).isEqualTo(CRPhase.PENDING);
 
-        // when: the ClusterConnection is available again
-        clusterRef.setName(clusterConnectionDb.getMetadata().getName());
+        // when: the ClusterConnection is available again, and the spec is back to the reconciled one
+        restoreClusterConnection(kubernetesClient, clusterConnectionDb);
+        defaultPrivilege.getSpec().setPrivileges(List.of(USAGE));
 
         var updatedDefaultPrivilege =
                 applyDefaultPrivilege(defaultPrivilege, dp -> dp.getStatus().getObservedGeneration() >= 3L);

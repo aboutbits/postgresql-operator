@@ -1,6 +1,9 @@
 package it.aboutbits.postgresql.crd.database;
 
+import static it.aboutbits.postgresql._support.testdata.base.TestUtil.breakClusterConnection;
+import static it.aboutbits.postgresql._support.testdata.base.TestUtil.restoreClusterConnection;
 import static it.aboutbits.postgresql.core.ReclaimPolicy.DELETE;
+import static it.aboutbits.postgresql.core.ReclaimPolicy.RETAIN;
 import static org.assertj.core.api.Assertions.assertThat;
 
 import io.fabric8.kubernetes.client.KubernetesClient;
@@ -82,17 +85,17 @@ class DatabaseReconcilerTest {
                 .withReclaimPolicy(DELETE)
                 .returnFirst();
 
-        var clusterRef = database.getSpec().getClusterRef();
-
-        // and: the ClusterConnection is not available for a while
-        clusterRef.setName("non-existing-cc");
+        // and: the ClusterConnection is not available for a while, and a spec change starts a reconcile
+        breakClusterConnection(kubernetesClient, clusterConnection);
+        database.getSpec().setReclaimPolicy(RETAIN);
 
         var pendingDatabase = applyDatabase(database);
 
         assertThat(pendingDatabase.getStatus().getPhase()).isEqualTo(CRPhase.PENDING);
 
-        // when: the ClusterConnection is available again
-        clusterRef.setName(clusterConnection.getMetadata().getName());
+        // when: the ClusterConnection is available again, and the spec is back to the reconciled one
+        restoreClusterConnection(kubernetesClient, clusterConnection);
+        database.getSpec().setReclaimPolicy(DELETE);
 
         var updatedDatabase = applyDatabase(database);
 

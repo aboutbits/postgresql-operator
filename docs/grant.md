@@ -6,7 +6,7 @@ The `Grant` Custom Resource Definition (CRD) is responsible for managing privile
 
 | Field        | Type            | Description                                                                                                                                | Required    | Mutable |
 |--------------|-----------------|--------------------------------------------------------------------------------------------------------------------------------------------|-------------|---------|
-| `clusterRef` | `ResourceRef`   | Reference to the `ClusterConnection` to use.                                                                                               | Yes         | Yes     |
+| `clusterRef` | `ResourceRef`   | Reference to the `ClusterConnection` to use.                                                                                               | Yes         | No      |
 | `database`   | `string`        | The database containing the objects.                                                                                                       | Yes         | No      |
 | `role`       | `string`        | The role to which privileges are granted. `public` means all roles, see [PUBLIC](#public).                                                 | Yes         | No      |
 | `schema`     | `string`        | The schema containing the objects. Required, unless `objectType` is `database`.                                                            | Conditional | No      |

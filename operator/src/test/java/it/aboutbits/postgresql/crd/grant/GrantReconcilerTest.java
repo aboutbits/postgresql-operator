@@ -1,7 +1,9 @@
 package it.aboutbits.postgresql.crd.grant;
 
+import static it.aboutbits.postgresql._support.testdata.base.TestUtil.breakClusterConnection;
 import static it.aboutbits.postgresql._support.testdata.base.TestUtil.deleteWithoutFinalizer;
 import static it.aboutbits.postgresql._support.testdata.base.TestUtil.dropDatabase;
+import static it.aboutbits.postgresql._support.testdata.base.TestUtil.restoreClusterConnection;
 import static it.aboutbits.postgresql.core.Privilege.CONNECT;
 import static it.aboutbits.postgresql.core.Privilege.CREATE;
 import static it.aboutbits.postgresql.core.Privilege.EXECUTE;
@@ -5248,17 +5250,17 @@ class GrantReconcilerTest {
                 .withPrivileges(CONNECT)
                 .returnFirst();
 
-        var clusterRef = grant.getSpec().getClusterRef();
-
-        // and: the ClusterConnection is not available for a while
-        clusterRef.setName("non-existing-cc");
+        // and: the ClusterConnection is not available for a while, and a spec change starts a reconcile
+        breakClusterConnection(kubernetesClient, clusterConnection);
+        grant.getSpec().setPrivileges(List.of(CONNECT, CREATE));
 
         var pendingGrant = applyGrant(grant, g -> g.getStatus().getObservedGeneration() >= 2L);
 
         assertThat(pendingGrant.getStatus().getPhase()).isEqualTo(CRPhase.PENDING);
 
-        // when: the ClusterConnection is available again
-        clusterRef.setName(clusterConnection.getMetadata().getName());
+        // when: the ClusterConnection is available again, and the spec is back to the reconciled one
+        restoreClusterConnection(kubernetesClient, clusterConnection);
+        grant.getSpec().setPrivileges(List.of(CONNECT));
 
         var updatedGrant = applyGrant(grant, g -> g.getStatus().getObservedGeneration() >= 3L);
 
