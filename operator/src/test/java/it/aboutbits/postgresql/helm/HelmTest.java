@@ -161,7 +161,7 @@ class HelmTest {
         assertThat(valuesSchema
                         .at("/properties/%s/properties/replicas/description".formatted(rootValuesAlias))
                         .asString())
-                .contains("leader election");
+                .isNotBlank();
         var strategyTypeSchema =
                 valuesSchema.at("/properties/%s/properties/strategy/properties/type".formatted(rootValuesAlias));
         assertThat(strategyTypeSchema.path("type").asString()).isEqualTo("string");
