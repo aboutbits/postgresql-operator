@@ -120,18 +120,23 @@ quarkus:
       pod-security-context-run-as-non-root:
         property: podSecurityContext.runAsNonRoot
         value-as-bool: ${quarkus.kubernetes.security-context.run-as-non-root}
+        description: Run the operator as a non-root user. Required by the restricted Pod Security Standard.
       pod-security-context-seccomp-profile-type:
         property: podSecurityContext.seccompProfile.type
         value: RuntimeDefault
+        description: Seccomp profile of the operator Pod. The restricted Pod Security Standard requires RuntimeDefault or Localhost.
       security-context-allow-privilege-escalation:
         property: securityContext.allowPrivilegeEscalation
         value-as-bool: ${quarkus.kubernetes.security-context.allow-privilege-escalation}
+        description: Allow privilege escalation in the operator container. The restricted Pod Security Standard requires false.
       security-context-read-only-root-filesystem:
         property: securityContext.readOnlyRootFilesystem
         value-as-bool: ${quarkus.kubernetes.security-context.read-only-root-filesystem}
+        description: Mount the root file system of the operator container read-only. The chart adds a tmpfs on /tmp for the JVM.
       security-context-capabilities-drop:
         property: securityContext.capabilities.drop
         value-as-list: ALL
+        description: Linux capabilities to drop from the operator container. The restricted Pod Security Standard requires ALL.
       resource-requests-cpu:
         property: resources.requests.cpu
         value: ${quarkus.kubernetes.resources.requests.cpu}
@@ -199,11 +204,11 @@ quarkus:
         "volumes":
           name: operator.volumes
           type: array
-          description: Additional volumes for the operator Pod, for example a Secret volume or a Secrets Store CSI volume
+          description: Additional volumes for the operator Pod, for example a Secret volume or a Secrets Store CSI volume. The chart adds its own tmp tmpfs volume, so do not use the name tmp
         "volumeMounts":
           name: operator.volumeMounts
           type: array
-          description: Additional volume mounts for the operator container
+          description: Additional volume mounts for the operator container. The chart mounts its own tmpfs on /tmp, so do not mount on /tmp
         "podSecurityContext":
           name: operator.podSecurityContext
           type: object

@@ -127,9 +127,11 @@ The few files in `/tmp` count against the memory limit of the container.
 
 Before the upgrade:
 
-- Rename a volume or a volume mount of your own that is called `tmp`: Kubernetes refuses a Pod with two volumes of the same name.
+- Rename a volume of your own that is called `tmp`: Kubernetes refuses a Pod with two volumes of the same name.
 - Remove a volume mount of your own on `/tmp`, in your values or in a post-renderer, and its volume if no other mount uses it: Kubernetes refuses a container with two mounts on the same path, and the chart now provides `/tmp`.
 - Remove a post-renderer patch that sets the Pod or container security context, and use the two values instead.
+
+The chart refuses values with a volume named `tmp` or a mount on `/tmp`, so `helm upgrade` reports these cases before it applies anything.
 
 ### Trailing line breaks removed from Secret values
 

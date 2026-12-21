@@ -19,6 +19,14 @@ Then check the phase and the message of each ClusterConnection:
 
   kubectl get clusterconnections.postgresql.aboutbits.it --all-namespaces
 
+List every resource of the operator with its phase:
+
+  kubectl get postgresql-operator --all-namespaces
+
+Read the logs of the operator:
+
+  kubectl logs deployment/{{ .Chart.Name }} --namespace {{ .Release.Namespace }}
+
 Before an upgrade, read https://github.com/aboutbits/postgresql-operator/blob/main/UPGRADING.md
 {{- $operator := .Values.operator | default dict }}
 {{- $replicas := int ($operator.replicas | default 1) }}

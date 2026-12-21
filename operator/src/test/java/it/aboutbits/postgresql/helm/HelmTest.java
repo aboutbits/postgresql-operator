@@ -728,6 +728,8 @@ class HelmTest {
         assertThat(notes)
                 .contains("kubectl rollout status deployment/postgresql-operator")
                 .contains("kubectl get clusterconnections.postgresql.aboutbits.it --all-namespaces")
+                .contains("kubectl get postgresql-operator --all-namespaces")
+                .contains("kubectl logs deployment/postgresql-operator --namespace")
                 .contains("UPGRADING.md")
                 .doesNotContain("WARNING");
     }
@@ -846,6 +848,55 @@ class HelmTest {
         assertThat(result.stderr())
                 .contains("Helm values under 'app' moved to 'operator' in 1.0.0")
                 .contains("UPGRADING.md");
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"""
+        operator:
+          volumes:
+            - name: tmp
+              emptyDir: {}
+        """, """
+        operator:
+          volumes:
+            - name: scratch
+              emptyDir: {}
+          volumeMounts:
+            - name: scratch
+              mountPath: /tmp
+        """, """
+        operator:
+          volumes:
+            - name: scratch
+              emptyDir: {}
+          volumeMounts:
+            - name: scratch
+              mountPath: /tmp/
+        """})
+    @DisplayName("When a user volume is named tmp or a user mount uses /tmp, helm template should fail with a hint")
+    void helmTemplate_rejectsOwnTmpVolumeOrMount(String valuesYaml) throws IOException {
+        // given / when
+        var result = runHelmTemplateWithValues("own-tmp-test", valuesYaml);
+
+        // then
+        assertThat(result.exitCode()).isNotZero();
+        assertThat(result.stderr()).contains("the chart adds its own 'tmp'").contains("UPGRADING.md");
+    }
+
+    @Test
+    @DisplayName("When a user mount reuses the tmp volume on another path, helm template should succeed")
+    void helmTemplate_allowsOwnMountOfTmpVolumeOnAnotherPath() throws IOException {
+        // given / when
+        // A mount name refers to a volume, and one volume can be mounted on more than one path.
+        var result = runHelmTemplateWithValues("tmp-second-mount-test", """
+                operator:
+                  volumeMounts:
+                    - name: tmp
+                      mountPath: /scratch
+                """);
+
+        // then
+        assertThat(result.exitCode()).isZero();
     }
 
     @Test
