@@ -28,8 +28,9 @@ While planning, the provider fills every field with the CRD schema that the conf
 and then takes the value from the prior state again - unless the field was present in the previous configuration.  
 In that case it keeps the value unknown, to give the API server a chance to default it.
 
-A `null` counts as "present" here. As this Operator does not default these fields, the applied object never contains them, the refreshed state holds `null` again,
-and the next plan repeats the same `(known after apply)`. The plan never converges.
+A `null` counts as "present" here, so the provider marks the field as unknown again on every plan.
+This happens with and without a default in the CRD: the refreshed state holds `null`, or the default that the API server filled in,
+such as `reclaimPolicy: Retain`, and the next plan repeats the same `(known after apply)`. The plan never converges.
 
 A field that is **absent** from the configuration produces no diff at all.
 
