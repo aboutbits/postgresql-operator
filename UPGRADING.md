@@ -1,147 +1,192 @@
 # Upgrade guidelines
 
-These upgrade guidelines only contain instructions for version upgrades which require manual modifications on the user's side.
-If neither your target version nor any version between your current version and your target version is listed here, then there is nothing to do for you. When upgrading across multiple versions, review every listed section above your current version up to and including your target version, from oldest to newest.
-Up to `0.9.x`, `helm upgrade` does not install or update CRDs: for those versions, apply any listed CRDs before running `helm upgrade`. From `1.0.0`, the Helm chart installs and upgrades the CRDs itself. Pass your existing `-f` / `--values` files so Helm keeps custom values.
-Just upgrade and enjoy.
+This file lists only the upgrades with manual steps; for any other upgrade, just upgrade.
+When you skip versions, follow every section between your current and your target version, from the bottom of this file up.
+
+Always pass your values files (`-f` or `--values`) to `helm upgrade`.
+Up to `0.9.x`, `helm upgrade` does not update the CRDs: apply the listed CRDs first.
 
 ## 0.9.x to 1.0.0
 
+| Change | Affects you if | When |
+| --- | --- | --- |
+| [Values root `app` is now `operator`](#helm-values-root-renamed-from-app-to-operator) | You use the Helm chart | Before |
+| [Controller names start with `postgresql`](#controller-names-prefixed-with-postgresql) | You restrict controllers to namespaces | Before |
+| [RBAC changes](#rbac-changes) | You patch the chart with a post-renderer, or use a cross-namespace `adminSecretRef` | Before |
+| [Update strategy `Recreate`](#deployment-update-strategy-defaults-to-recreate) | You use Server-Side Apply | Before |
+| [Trailing line breaks removed from Secret values](#trailing-line-breaks-removed-from-secret-values) | A Secret password ends with a line break | Before |
+| [The chart manages the CRDs](#crds-installed-and-upgraded-by-the-helm-chart) | You use the Helm chart | During (Before with `crds.enabled=false`) |
+| [Database names in the JDBC URL](#database-names-encoded-in-the-jdbc-url) | A `spec.database` contains `+`, `%` or `?` | After |
+| [Readiness check no longer connects to PostgreSQL](#readiness-check-no-longer-connects-to-postgresql) | You use the Pod readiness to watch PostgreSQL | Info |
+
+In short:
+
+1. Do the steps marked "Before".
+
+2. Upgrade with `--reset-values`, your values file (leave out `-f values.yaml` if you have none), and `--take-ownership` (Helm 3.17 or later, or Helm 4):
+
+   ```bash
+   helm upgrade <release> oci://ghcr.io/aboutbits/helm-charts/postgresql-operator --version 1.0.0 --namespace <namespace> --reset-values -f values.yaml --take-ownership
+   ```
+
+   - **Older Helm, or Flux, with the CRDs in the chart:** first label and annotate the CRDs, as shown [below](#crds-installed-and-upgraded-by-the-helm-chart).
+   - **`crds.enabled=false`:** first apply the `1.0.0` CRDs, as shown [below](#crds-managed-outside-of-helm).
+   - **Helm 4 with Server-Side Apply:** also see [Recreate](#deployment-update-strategy-defaults-to-recreate) and the `--force-conflicts` case [below](#crds-installed-and-upgraded-by-the-helm-chart).
+   - **Argo CD:** bump the chart version in the `Application` and sync; Argo CD needs no `--take-ownership`.
+
+3. Do the steps marked "After".
+
 ### Helm values root renamed from `app` to `operator`
 
-`1.0.0` renames the top-level Helm values key from `app` to `operator` (for example `operator.image`, `operator.replicas`, `operator.resources`, `operator.envs`, `operator.affinity`, `operator.imagePullSecrets`, `operator.volumes`, and `operator.volumeMounts`).
-The `1.0.0` chart fails fast when the legacy `app` key is set, so move all entries under `app:` in your `values.yaml` (and any `--set app.*` flags) to `operator:` before upgrading.
-If you store overrides only in the Helm release (for example from earlier `--set` flags upgraded with `--reuse-values`), export them with `helm get values <release> -n <namespace> -o yaml > values.yaml`, rename `app:` to `operator:`, and pass the file to `helm upgrade --reset-values -f values.yaml`.
-Do not pass `--reuse-values` to this upgrade, even without overrides: Helm then reuses the `0.9.x` chart defaults, which sit under `app`, and the `1.0.0` chart fails with the rename error. Without overrides, run `helm upgrade --reset-values` instead.
+The `1.0.0` chart fails when the values key `app` is set.
 
-Before:
+Before the upgrade:
 
-```yaml
-app:
-  replicas: 1
-  envs:
-    QUARKUS_LOG_CONSOLE_JSON_ENABLED: true
-```
+1. Move everything under `app:` to `operator:` in your values, also in an Argo CD `Application` or Flux `HelmRelease`, and change `--set app.*` to `--set operator.*`.
 
-After:
+2. If your values live only in the Helm release (for example from `--set` with `--reuse-values`), export them, then rename `app:` to `operator:` in the file:
 
-```yaml
-operator:
-  replicas: 1
-  envs:
-    QUARKUS_LOG_CONSOLE_JSON_ENABLED: true
-```
+   ```bash
+   helm get values <release> -n <namespace> -o yaml > values.yaml
+   ```
+
+3. Upgrade with `--reset-values`, never with `--reuse-values`: it reuses the `0.9.x` defaults under `app`, and the chart fails.
+
+### Controller names prefixed with `postgresql`
+
+Each controller name now starts with `postgresql`, for example `postgresqldatabasereconciler`.
+
+If you set `QUARKUS_OPERATOR_SDK_CONTROLLERS_*_NAMESPACES` (Helm values or your own Deployment), insert `POSTGRESQL` after `CONTROLLERS_` in each key before the upgrade, for example `QUARKUS_OPERATOR_SDK_CONTROLLERS_POSTGRESQLDATABASERECONCILER_NAMESPACES`.
+The operator ignores the old keys: it watches all namespaces, and the chart creates cluster-wide `ClusterRoleBinding` resources.
+
+### RBAC changes
+
+`helm upgrade` applies the new RBAC; act only in these cases:
+
+- **A post-renderer sets the name of the password fingerprint Secret:** remove it and set `operator.envs.POSTGRESQL_OPERATOR_PASSWORD_FINGERPRINT_SECRET_NAME`, so the chart's `postgresql-operator-password-fingerprint-key` `Role` grants access to the same Secret.
+- **An `adminSecretRef` points to another namespace:** the operator can now read Secrets in the namespaces that `postgresqlclusterconnectionreconciler` watches.
+  For a Secret in a namespace that neither `postgresqlclusterconnectionreconciler` nor `postgresqlrolereconciler` watches, you still need a `Role` and `RoleBinding` there that grant the operator `ServiceAccount` `get` on it.
+
+### Deployment update strategy defaults to `Recreate`
+
+The Deployment now uses `strategy.type: Recreate` (`operator.strategy.type`), because the operator has no leader election yet.
+During each upgrade, the old Pod stops before the new one starts: reconciliation pauses briefly, and PostgreSQL objects are not affected.
+
+With Server-Side Apply (Helm 4 install defaults, `--server-side=true`, Argo CD `ServerSideApply=true`, or `kubectl apply --server-side`), the switch from `RollingUpdate` to `Recreate` fails with `spec.strategy.rollingUpdate: Forbidden`.
+Helm 3 releases are not affected, also when Helm 4 upgrades them with `--server-side=auto` (the default).
+
+Before the upgrade, do one of these:
+
+- Clear `rollingUpdate` on the live Deployment:
+
+  ```bash
+  kubectl patch deployment postgresql-operator -n <namespace> --type=merge -p '{"spec":{"strategy":{"type":"Recreate","rollingUpdate":null}}}'
+  ```
+
+  A later Server-Side Apply upgrade that changes `operator.strategy.type` then needs `--force-conflicts`.
+
+- With Helm 4, pass `--server-side=false` to this upgrade.
+  The release then uses client-side apply until you pass `--server-side=true`.
+
+### Trailing line breaks removed from Secret values
+
+The operator now removes trailing `\r` and `\n` from the `username` and `password` of the Secrets that `adminSecretRef` and `passwordSecretRef` reference.
+
+- **Admin password:** if the password in PostgreSQL really ends with a line break, change it before the upgrade, or the `ClusterConnection` can no longer log in.
+- **`Role` password:** the operator sets it again without the line break, so its clients must then use it without the line break.
 
 ### CRDs installed and upgraded by the Helm chart
 
-From `1.0.0`, the Helm chart installs and upgrades the seven CRDs as resources of the release, so each `helm upgrade` also upgrades them. Helm keeps the CRDs on `helm uninstall` (`helm.sh/resource-policy: keep`).
+The chart now installs and upgrades the seven CRDs; `helm uninstall` keeps them.
 
-The CRDs that an earlier chart installed from its `crds/` directory have no Helm ownership metadata, so the first `helm upgrade` to `1.0.0` fails with `invalid ownership metadata`. Helm must adopt the CRDs once:
+Helm must adopt the existing CRDs once, or the upgrade fails with `invalid ownership metadata`:
 
-- With Helm 3.17 or later, or Helm 4, add `--take-ownership` to the upgrade, together with `--reset-values` from [the values root rename](#helm-values-root-renamed-from-app-to-operator):
+- **Helm 3.17 or later, or Helm 4:** add `--take-ownership`, as in the command above.
+  A new install after `helm uninstall` with another release name or namespace needs it too; with an older Helm, run the commands below with the new values.
 
-  ```bash
-  helm upgrade <release> oci://ghcr.io/aboutbits/helm-charts/postgresql-operator --version 1.0.0 --namespace <namespace> --reset-values -f values.yaml --take-ownership
-  ```
-
-- With an older Helm, label and annotate the CRDs once before the upgrade. Replace `<release>` and `<namespace>` with the name and the namespace of your Helm release:
+- **Older Helm, or Flux** (a `HelmRelease` cannot pass `--take-ownership`): label and annotate the CRDs, then upgrade, or reconcile the `HelmRelease` again.
+  `<release>` and `<namespace>` are the name and namespace of the Helm release, as `helm list -A` shows them:
 
   ```bash
   kubectl label crd clusterconnections.postgresql.aboutbits.it databases.postgresql.aboutbits.it schemas.postgresql.aboutbits.it extensions.postgresql.aboutbits.it roles.postgresql.aboutbits.it grants.postgresql.aboutbits.it defaultprivileges.postgresql.aboutbits.it app.kubernetes.io/managed-by=Helm --overwrite
   kubectl annotate crd clusterconnections.postgresql.aboutbits.it databases.postgresql.aboutbits.it schemas.postgresql.aboutbits.it extensions.postgresql.aboutbits.it roles.postgresql.aboutbits.it grants.postgresql.aboutbits.it defaultprivileges.postgresql.aboutbits.it meta.helm.sh/release-name=<release> meta.helm.sh/release-namespace=<namespace> --overwrite
   ```
 
-- With Flux, a `HelmRelease` cannot pass `--take-ownership`. If its upgrade to `1.0.0` fails with `invalid ownership metadata`, run the commands above, then reconcile the `HelmRelease` again. Use the name of the Helm release that Flux manages (`spec.releaseName`; without it, `<targetNamespace>-<name>` when `spec.targetNamespace` is set, else the name of the `HelmRelease`) and the namespace of the release (`spec.targetNamespace`, else the namespace of the `HelmRelease`).
+- **Helm 4, with CRDs applied by `kubectl apply --server-side`** (as in the earlier sections of this guide): add `--force-conflicts` to this upgrade, or it fails with `conflict with "kubectl": .spec.versions`.
 
-Also note:
+#### CRDs managed outside of Helm
 
-- **Helm 4 and CRDs applied with server-side apply:** the [0.8.x to 0.9.0](#08x-to-090) steps apply the CRDs with `kubectl apply --server-side`. Helm 4 then fails with `conflict with "kubectl": .spec.versions`. Add `--force-conflicts` to that one `helm upgrade`.
-- **CRDs managed outside of Helm:** `--skip-crds`, Argo CD `skipCrds`, and Flux `crds: Skip` affect only the `crds/` directory of a chart, so they no longer skip the CRDs. The same holds for `helm template` without `--include-crds` and for Kustomize `helmCharts` without `includeCRDs`: their output now contains the CRDs. Set `crds.enabled=false` instead. Helm then does not touch the CRDs, the adoption above is not necessary, and you apply the `*.postgresql.aboutbits.it-v1.yml` files of each release yourself before the upgrade. With Argo CD `skipCrds`, set `crds.enabled=false` in the same change as the version bump to `1.0.0`. An Argo CD Application that applied the `0.9.x` CRDs itself (without `skipCrds`) and moves to `crds.enabled=false` must first sync the `1.0.0` chart with `crds.enabled` at its default, so that the annotations `argocd.argoproj.io/sync-options: Prune=false` and `argocd.argoproj.io/compare-options: IgnoreExtraneous` reach the CRDs, and only then set `crds.enabled=false`: otherwise Argo CD prunes the CRDs, and with them every custom resource.
-- **`helm show crds`:** it no longer returns the CRDs, because they are not in the `crds/` directory of the chart. Use the `*.postgresql.aboutbits.it-v1.yml` files of the release, or `helm template <chart> --show-only templates/crds.yaml`.
-- **A new install after `helm uninstall`:** the kept CRDs still have the old release name and namespace in their annotations, so an install with a different release name or namespace needs `--take-ownership`, or the commands above with the new values.
+`--skip-crds`, Argo CD `skipCrds`, Flux `crds: Skip`, `helm template` without `--include-crds` and Kustomize `helmCharts` without `includeCRDs` no longer skip the CRDs.
 
-### Controller names prefixed with `postgresql`
+To manage the CRDs yourself, set `crds.enabled=false`; you then need no adoption.
+Before each upgrade, apply the CRDs of the new release, because `helm show crds` no longer returns them:
 
-`1.0.0` prefixes every controller name with `postgresql` (for example `postgresqldatabasereconciler`) so the chart's `ClusterRole` and binding names do not collide with other Quarkus Operator SDK operators installed in the same cluster.
-If you restrict controllers to specific namespaces via `QUARKUS_OPERATOR_SDK_CONTROLLERS_*_NAMESPACES` (in Helm `values.yaml` or on a non-Helm Deployment), add the `POSTGRESQL` prefix to every controller key before upgrading; otherwise, the operator ignores the old keys and falls back to `JOSDK_ALL_NAMESPACES` (and the Helm chart creates cluster-wide `ClusterRoleBinding` resources).
+```bash
+for crd in clusterconnections databases schemas extensions roles grants defaultprivileges; do
+  kubectl apply --server-side --force-conflicts -f https://github.com/aboutbits/postgresql-operator/releases/download/v<version>/$crd.postgresql.aboutbits.it-v1.yml
+done
+```
 
-| Before (`0.9.x`) | After (`1.0.0`) |
-| --- | --- |
-| `QUARKUS_OPERATOR_SDK_CONTROLLERS_CLUSTERCONNECTIONRECONCILER_NAMESPACES` | `QUARKUS_OPERATOR_SDK_CONTROLLERS_POSTGRESQLCLUSTERCONNECTIONRECONCILER_NAMESPACES` |
-| `QUARKUS_OPERATOR_SDK_CONTROLLERS_DATABASERECONCILER_NAMESPACES` | `QUARKUS_OPERATOR_SDK_CONTROLLERS_POSTGRESQLDATABASERECONCILER_NAMESPACES` |
-| `QUARKUS_OPERATOR_SDK_CONTROLLERS_SCHEMARECONCILER_NAMESPACES` | `QUARKUS_OPERATOR_SDK_CONTROLLERS_POSTGRESQLSCHEMARECONCILER_NAMESPACES` |
-| `QUARKUS_OPERATOR_SDK_CONTROLLERS_EXTENSIONRECONCILER_NAMESPACES` | `QUARKUS_OPERATOR_SDK_CONTROLLERS_POSTGRESQLEXTENSIONRECONCILER_NAMESPACES` |
-| `QUARKUS_OPERATOR_SDK_CONTROLLERS_ROLERECONCILER_NAMESPACES` | `QUARKUS_OPERATOR_SDK_CONTROLLERS_POSTGRESQLROLERECONCILER_NAMESPACES` |
-| `QUARKUS_OPERATOR_SDK_CONTROLLERS_GRANTRECONCILER_NAMESPACES` | `QUARKUS_OPERATOR_SDK_CONTROLLERS_POSTGRESQLGRANTRECONCILER_NAMESPACES` |
-| `QUARKUS_OPERATOR_SDK_CONTROLLERS_DEFAULTPRIVILEGERECONCILER_NAMESPACES` | `QUARKUS_OPERATOR_SDK_CONTROLLERS_POSTGRESQLDEFAULTPRIVILEGERECONCILER_NAMESPACES` |
+- **Argo CD with `skipCrds`:** set `crds.enabled=false` in the same change as the bump to `1.0.0`.
+- **Argo CD without `skipCrds`:**
+  1. Sync the `1.0.0` chart with the default `crds.enabled`.
+     This puts `argocd.argoproj.io/sync-options: Prune=false` and `argocd.argoproj.io/compare-options: IgnoreExtraneous` on the CRDs.
+  2. Only then set `crds.enabled=false`.
 
-Additional RBAC changes in `1.0.0` (handled automatically by `helm upgrade`, except for the post-renderer and cross-namespace cases noted below):
-
-- Startup CRD validation is disabled (`quarkus.operator-sdk.crd.validate: false`), removing the shared `josdk-crd-validating-cluster-role` `ClusterRole` and its bindings so the chart installs cleanly alongside other Quarkus Operator SDK operators.
-- The chart now exposes `operator.envs.POSTGRESQL_OPERATOR_PASSWORD_FINGERPRINT_SECRET_NAME` and grants `get` on that Secret in the namespaced `postgresql-operator-password-fingerprint-key` `Role` in the operator namespace, so namespace-scoped Helm installs excluding the operator namespace no longer need a manual `Role` workaround. If you previously injected a custom Secret name via a post-renderer (`env` or `envFrom`), remove that override and set `operator.envs.POSTGRESQL_OPERATOR_PASSWORD_FINGERPRINT_SECRET_NAME` instead so both the Deployment and the `Role` use the same Secret name (`env` takes precedence over `envFrom`, and a post-renderer `env` override leaves the `Role` pointing at the default Secret).
-- `postgresqlclusterconnectionreconciler-cluster-role` now includes `get` on `secrets` (for `adminSecretRef`), so namespace-scoped installs where `ClusterConnectionReconciler` watches namespaces not watched by `RoleReconciler` can read admin Secrets in those watched namespaces without manual RBAC. A cross-namespace `adminSecretRef` pointing outside namespaces watched by `ClusterConnectionReconciler` or `RoleReconciler` still needs a `Role` and `RoleBinding` in the Secret's namespace granting the operator `ServiceAccount` `get` on that Secret.
-
-### Deployment update strategy defaults to `Recreate`
-
-The operator Deployment now defaults to `strategy.type: Recreate` (configurable via `operator.strategy.type`) because the operator has no leader election yet and two overlapping Pods would reconcile the same resources concurrently. During upgrades, the old operator Pod stops before the new one starts, causing a brief pause in reconciliation while existing PostgreSQL databases, roles, and privileges remain unaffected.
-
-If your release uses Server-Side Apply (for example a release installed with Helm 4 defaults, `helm upgrade --server-side=true`, Argo CD with `ServerSideApply=true`, or `kubectl apply --server-side`), Kubernetes rejects the switch from `RollingUpdate` to `Recreate` with `spec.strategy.rollingUpdate: Forbidden`, because Kubernetes defaulted `spec.strategy.rollingUpdate` on the live Deployment and Server-Side Apply does not drop unowned fields. The same error occurs when switching a `1.0.0` Server-Side Apply release from `operator.strategy.type: RollingUpdate` back to `Recreate`. Helm 3 releases (and Helm 4 upgrades of Helm 3 releases under `--server-side=auto`) clear `rollingUpdate` automatically via three-way strategic merge patch.
-
-Before running a Server-Side Apply upgrade to `Recreate`, clear `rollingUpdate` on the live Deployment with `kubectl patch deployment postgresql-operator -n <namespace> --type=merge -p '{"spec":{"strategy":{"type":"Recreate","rollingUpdate":null}}}'` (keeps Server-Side Apply), or for Helm 4 pass `--server-side=false` on that upgrade (switches the release to client-side apply until `--server-side=true` is used again).
-The patch makes `kubectl-patch` a co-owner of `spec.strategy.type`, so pass `--force-conflicts` to a later Server-Side Apply upgrade (`helm upgrade` on Helm 4, or `kubectl apply --server-side`) that changes `operator.strategy.type`.
+> [!WARNING]
+> If you set `crds.enabled=false` before the sync of step 1 finishes, for example in the same change as the bump to `1.0.0`, Argo CD prunes the CRDs, and with them every custom resource.
 
 ### Database names encoded in the JDBC URL
 
-The operator now URL-encodes `spec.database` in the JDBC URL, so every name means the database with exactly that name.
-This only changes a `spec.database` with a `+`, `%` or `?`: up to `0.9.x`, pgJDBC read `+` as a space and `%XX` as the encoded character, and cut the name at the `?`.
-If a resource has such a name, set it to the real database name after the upgrade: edit `spec.database` of a `ClusterConnection` first, then delete a `Schema`, `Grant`, `DefaultPrivilege` or `Extension` and create it again, because their `spec.database` is immutable.
+The operator now URL-encodes `spec.database` in the JDBC URL.
+Up to `0.9.x`, pgJDBC read `+` as a space and `%XX` as an encoded character, and cut the name at `?`.
+
+If a `spec.database` contains `+`, `%` or `?`, set it to the real database name after the upgrade:
+
+1. Edit it in each `ClusterConnection`.
+2. Delete and recreate each `Schema`, `Grant`, `DefaultPrivilege` and `Extension`, because their `spec.database` is immutable.
 
 ### Readiness check no longer connects to PostgreSQL
 
-The readiness endpoint `/q/health/ready` no longer has the check `PostgreSQL Instances`, which connected to every `ClusterConnection` of the operator namespace.
-An unreachable PostgreSQL server no longer makes the operator Pod unready, so it no longer blocks a rollout or `helm upgrade --wait`.
-The phase and the message of a `ClusterConnection` show the result of its last connection: `kubectl get clusterconnections.postgresql.aboutbits.it --all-namespaces`.
+`/q/health/ready` no longer has the check `PostgreSQL Instances`, so an unreachable PostgreSQL server no longer makes the operator Pod unready or blocks `helm upgrade --wait`.
+
+The phase of a `ClusterConnection` shows the result of its last connection only.
 The operator connects again when the `ClusterConnection` changes, when the operator starts, every 60 seconds after an error, and otherwise after at most 10 hours.
-So a `READY` phase does not prove that the server is reachable now.
-
-### Trailing line breaks removed from Secret values
-
-The operator now removes trailing `\r` and `\n` from the `username` and `password` of the Secrets that `adminSecretRef` and `passwordSecretRef` reference.
-Such a line break is usually a mistake, for example from `echo` without `-n`.
-If the password of a `Role` ends with a line break, the operator sets the password without it after the upgrade, so its clients must then use the password without the line break.
-If the admin password in PostgreSQL really ends with a line break, the `ClusterConnection` can no longer log in: change that password first.
 
 ## 0.8.x to 0.9.0
 
 ### Before applying the new CRDs
 
-1. **`Role` resources with empty `inherit:` or `connectionLimit:`:** Set `inherit: false` or `connectionLimit: 0` explicitly before applying the `Role` CRD if you want to keep the old behavior. Removing `nullable: true` from primitive `Role.spec.flags` fields causes Kubernetes to strip `null` on read or write under the updated CRD (taking effect even before the operator upgrades), falling back to the defaults (`INHERIT` and `-1`, see [RoleFlags](docs/role.md#roleflags)).
-2. **`Grant` and `DefaultPrivilege` resources with `role: public`:** Audit existing manifests and verify each spec is intentional. These previously stayed in `ERROR` (and deletes waited); `0.9.0` reconciles them, revoking `PUBLIC` privileges outside the spec (including built-in or initial `PUBLIC` privileges on targeted objects for a `Grant`, or built-in defaults for a global `DefaultPrivilege`; see [Grant: PUBLIC](docs/grant.md#public) and [DefaultPrivilege: PUBLIC](docs/default-privilege.md#public)), and retries waiting deletes (preserving built-in `PUBLIC` privileges, while still waiting if PostgreSQL refuses a required revoke):
+1. **`Role` with empty `inherit:` or `connectionLimit:`:** set `inherit: false` or `connectionLimit: 0` to keep the old behavior.
+   The new CRD drops `null`, also before the operator upgrade, so the defaults `INHERIT` and `-1` apply (see [RoleFlags](docs/role.md#roleflags)).
 
-```bash
-kubectl get grants.postgresql.aboutbits.it -A -o json | jq '.items[] | select(.spec.role == "public") | .metadata'
-kubectl get defaultprivileges.postgresql.aboutbits.it -A -o json | jq '.items[] | select(.spec.role == "public") | .metadata'
-```
+2. **`Grant` and `DefaultPrivilege` with `role: public`:** check that each spec is what you want.
+   `0.9.0` reconciles them, retries deletes that were waiting, and revokes `PUBLIC` privileges outside the spec, also built-in ones (see [Grant: PUBLIC](docs/grant.md#public) and [DefaultPrivilege: PUBLIC](docs/default-privilege.md#public)):
 
-3. **Mixed-case or quoted `role`, `owner`, or `schema` in `Grant` and `DefaultPrivilege`:** `0.9.0` quotes these identifiers with `quote_ident` instead of casting them unquoted to `regrole`/`regnamespace`. Audit for names with uppercase characters or characters requiring SQL quoting (such as hyphens, dots, spaces, leading digits, or SQL keywords like `user`) before upgrading:
-   - If both mixed-case and lowercase identifiers exist in PostgreSQL (for example `"App"` and `app`), resolve the ambiguity first; otherwise, `0.9.0` immediately reconciles against `"App"` and revokes privileges outside the spec from it.
-   - If an existing resource uses a lowercase name that requires SQL quoting (for example `app-reader` or `app.reader`) and previously stayed in `ERROR`, `0.9.0` now reconciles it immediately (revoking privileges outside its spec) and retries waiting deletes; verify its spec is intentional before upgrading.
-   - If no exact match exists in PostgreSQL (for example, a mixed-case spec when only the lowercase name exists, or a spec with literal double quotes when no identifier literally contains those quotes), the resource enters `ERROR` after upgrading; verify no exact match exists, then delete and recreate it with the exact unquoted name (deletion revokes nothing when no matching identifier exists).
+   ```bash
+   kubectl get grants.postgresql.aboutbits.it -A -o json | jq '.items[] | select(.spec.role == "public") | .metadata'
+   kubectl get defaultprivileges.postgresql.aboutbits.it -A -o json | jq '.items[] | select(.spec.role == "public") | .metadata'
+   ```
+
+3. **Mixed-case or quoted `role`, `owner` or `schema` in `Grant` and `DefaultPrivilege`:** `0.9.0` quotes these names with `quote_ident`.
+   Look for uppercase letters or characters that need quoting, such as hyphens, dots, spaces, leading digits, or keywords like `user`:
+   - If both `"App"` and `app` exist in PostgreSQL, resolve this first, or `0.9.0` revokes privileges outside the spec from `"App"`.
+   - A name like `app-reader` that stayed in `ERROR` now reconciles, retries a waiting delete, and revokes privileges outside its spec: check the spec.
+   - Without an exact match in PostgreSQL, the resource enters `ERROR`: recreate it with the exact unquoted name; the delete revokes nothing.
 
 ### Apply the new and updated CRDs
 
-`0.9.0` adds the `Extension` CRD (without it, the operator does not start) and updates `Role`, `Grant`, and `DefaultPrivilege`:
+The operator does not start without the new `Extension` CRD:
 
 ```bash
-kubectl apply --server-side --force-conflicts -f https://github.com/aboutbits/postgresql-operator/releases/download/v0.9.0/extensions.postgresql.aboutbits.it-v1.yml
-kubectl apply --server-side --force-conflicts -f https://github.com/aboutbits/postgresql-operator/releases/download/v0.9.0/roles.postgresql.aboutbits.it-v1.yml
-kubectl apply --server-side --force-conflicts -f https://github.com/aboutbits/postgresql-operator/releases/download/v0.9.0/grants.postgresql.aboutbits.it-v1.yml
-kubectl apply --server-side --force-conflicts -f https://github.com/aboutbits/postgresql-operator/releases/download/v0.9.0/defaultprivileges.postgresql.aboutbits.it-v1.yml
+for crd in extensions roles grants defaultprivileges; do
+  kubectl apply --server-side --force-conflicts -f https://github.com/aboutbits/postgresql-operator/releases/download/v0.9.0/$crd.postgresql.aboutbits.it-v1.yml
+done
 ```
 
 ### Namespace-scoped Helm deployments
 
-The Helm chart adds `app.envs.QUARKUS_OPERATOR_SDK_CONTROLLERS_EXTENSIONRECONCILER_NAMESPACES` (default `JOSDK_ALL_NAMESPACES`). If you restrict the other controllers to specific namespaces, add it to your `values.yaml` as well; otherwise, `ExtensionReconciler` creates a cluster-wide `ClusterRoleBinding` and watches all namespaces:
+If you restrict the other controllers to namespaces, restrict the new `Extension` controller too, or it watches all namespaces:
 
 ```yaml
 app:
@@ -151,47 +196,40 @@ app:
 
 ### Non-Helm deployments
 
-If you deploy directly from the OCI image without the Helm chart, add RBAC rules for `extensions`, `extensions/status`, and `extensions/finalizers` in API group `postgresql.aboutbits.it` (same verbs as the other CRDs, cluster-wide or per watched namespace). If you restrict controllers to specific namespaces, also set `QUARKUS_OPERATOR_SDK_CONTROLLERS_EXTENSIONRECONCILER_NAMESPACES` on the operator Deployment.
+Add RBAC rules for `extensions`, `extensions/status` and `extensions/finalizers` in the API group `postgresql.aboutbits.it`, with the verbs of the other CRDs.
+If you restrict controllers to namespaces, also set `QUARKUS_OPERATOR_SDK_CONTROLLERS_EXTENSIONRECONCILER_NAMESPACES`.
 
 ### After upgrading
 
-- **`Grant` verification:** `Grant` now verifies applied privileges and enters `ERROR` when PostgreSQL only warned (for example, missing owner privileges on the admin role, or a privilege granted by another role). See [Applied Privileges](docs/grant.md#applied-privileges) and [Admin privileges](docs/cluster-connection.md#admin-privileges).
-- **Owned objects:** The operator no longer modifies a role's privileges on objects it owns or an owner's self-default privileges (earlier revocations are not repaired automatically). See [Owned Objects](docs/grant.md#owned-objects) and [Owner as Role](docs/default-privilege.md#owner-as-role).
+- `Grant` enters `ERROR` when PostgreSQL only warned, for example when the admin role lacks owner privileges (see [Applied Privileges](docs/grant.md#applied-privileges) and [Admin privileges](docs/cluster-connection.md#admin-privileges)).
+- The operator no longer changes a role's privileges on objects it owns, or an owner's self-default privileges, and does not repair earlier revokes (see [Owned Objects](docs/grant.md#owned-objects) and [Owner as Role](docs/default-privilege.md#owner-as-role)).
 
 ## 0.8.0 to 0.8.1
 
-The Helm OCI chart moved from `oci://ghcr.io/aboutbits/charts/postgresql-operator` to `oci://ghcr.io/aboutbits/helm-charts/postgresql-operator`. Update the chart reference in your `helm upgrade` command, Argo CD `Application`, or Flux `HelmRelease`. Version `0.8.0` remains available at the old coordinate, while `0.8.1` and later are published only at the new one.
-
-Before:
-
-```bash
-helm upgrade postgresql-operator oci://ghcr.io/aboutbits/charts/postgresql-operator --version 0.8.0
-```
-
-After:
+The Helm chart moved from `oci://ghcr.io/aboutbits/charts/postgresql-operator` to `oci://ghcr.io/aboutbits/helm-charts/postgresql-operator`, where `0.8.1` and later are published.
+Update the chart address everywhere you use it; `0.8.0` stays at the old address:
 
 ```bash
-helm upgrade postgresql-operator oci://ghcr.io/aboutbits/helm-charts/postgresql-operator --version 0.8.1
+helm upgrade <release> oci://ghcr.io/aboutbits/helm-charts/postgresql-operator --version <version> --namespace <namespace> -f values.yaml
 ```
 
 ## 0.6.0 to 0.7.0
 
-`0.7.0` tracks applied `Role` passwords via `status.passwordFingerprint` and defaults to client-side `SCRAM-SHA-256` hashing (see [Password handling](docs/role.md#password-handling)).
+1. Apply the updated `Role` CRD before the upgrade, or the operator resets every role password on every reconcile:
 
-1. Apply the updated `Role` CRD before upgrading; otherwise, Kubernetes prunes the new fields and the operator resets every role password on every reconcile:
+   ```bash
+   kubectl apply --server-side --force-conflicts -f https://github.com/aboutbits/postgresql-operator/releases/download/v0.7.0/roles.postgresql.aboutbits.it-v1.yml
+   ```
 
-```bash
-kubectl apply --server-side --force-conflicts -f https://github.com/aboutbits/postgresql-operator/releases/download/v0.7.0/roles.postgresql.aboutbits.it-v1.yml
-```
+2. The operator now hashes passwords with `SCRAM-SHA-256` itself (see [Password handling](docs/role.md#password-handling)).
+   Set `passwordEncryption: server` before the upgrade on each `Role` whose clients need `MD5`, or whose password policies (`credcheck`, Cloud SQL) must see the cleartext password.
+   `MD5` also needs `password_encryption = 'md5'` in the operator's PostgreSQL session (see [`passwordEncryption`](docs/role.md#passwordencryption)).
 
-2. Set `passwordEncryption: server` before upgrading on any `Role` whose clients require `MD5` (verify that the operator's PostgreSQL session uses `password_encryption = 'md5'`, otherwise PostgreSQL still hashes the password as `SCRAM-SHA-256`) or where server-side password policies (`credcheck`, Cloud SQL) must inspect cleartext passwords. See [`passwordEncryption`](docs/role.md#passwordencryption).
-3. **Non-Helm deployments, custom Secret RBAC, or namespace-scoped Helm deployments whose `QUARKUS_OPERATOR_SDK_CONTROLLERS_ROLERECONCILER_NAMESPACES` excludes the operator namespace:** Ensure the operator `ServiceAccount` has `get` on Secret `postgresql-operator-password-fingerprint-key` (and `create` on Secrets if not already granted by the chart) in the operator namespace.
+3. Without Helm, with custom Secret RBAC, or when `QUARKUS_OPERATOR_SDK_CONTROLLERS_ROLERECONCILER_NAMESPACES` excludes the operator namespace: in the operator namespace, give the operator `ServiceAccount` `get` on the Secret `postgresql-operator-password-fingerprint-key` and `create` on Secrets.
 
 ## 0.5.0 to 0.6.0
 
-`0.6.0` adds `spec.adminSecretFileRef` to the `ClusterConnection` CRD (see [FileRef (`adminSecretFileRef`)](docs/cluster-connection.md#fileref-adminsecretfileref)). Existing resources using `adminSecretRef` continue to work without changes.
-
-If you plan to use `adminSecretFileRef`, apply the updated `ClusterConnection` CRD before upgrading:
+To use `spec.adminSecretFileRef` (see [FileRef](docs/cluster-connection.md#fileref-adminsecretfileref)), apply the updated `ClusterConnection` CRD before the upgrade:
 
 ```bash
 kubectl apply --server-side --force-conflicts -f https://github.com/aboutbits/postgresql-operator/releases/download/v0.6.0/clusterconnections.postgresql.aboutbits.it-v1.yml
@@ -199,18 +237,9 @@ kubectl apply --server-side --force-conflicts -f https://github.com/aboutbits/po
 
 ## 0.4.2 to 0.4.3
 
-`0.4.3` replaces the Helm chart value `app.imagePullSecret` (a single secret name string) with `app.imagePullSecrets` (a list of objects). Helm ignores the removed `app.imagePullSecret` key, so users who pull from a private registry must update `values.yaml` before upgrading.
+If you use no image pull secret, skip `0.4.3` and upgrade to `0.4.4` or later: `0.4.3` renders an empty `- {}` image pull secret.
 
-Skip `0.4.3` and upgrade directly to `0.4.4` or later if you do not set `app.imagePullSecrets`: `0.4.3` rendered an empty `- {}` entry in the Deployment when left at its default, which was fixed in `0.4.4`.
-
-Before:
-
-```yaml
-app:
-  imagePullSecret: my-registry-secret
-```
-
-After:
+If you set `app.imagePullSecret`, replace it with the list `app.imagePullSecrets` before the upgrade, because Helm ignores the old key:
 
 ```yaml
 app:
@@ -220,37 +249,38 @@ app:
 
 ## 0.3.x to 0.4.0
 
-`0.4.0` tightens CRD validation across all six CRDs:
+`0.4.0` tightens the validation of all six CRDs:
 
-- `ResourceRef.name` and `ResourceRef.namespace` (`clusterRef`, `adminSecretRef`, `passwordSecretRef`) require the RFC 1035 label pattern `^[a-z]([a-z0-9\-]{0,61}[a-z0-9])?$` (lowercase letters, digits, and hyphens; must start with a lowercase letter, contain no dots, and be at most 63 characters).
-- `ClusterConnection.spec.host` must match `hostname`, `ipv4`, or `ipv6`.
+- `name` and `namespace` of `clusterRef`, `adminSecretRef` and `passwordSecretRef` must match `^[a-z]([a-z0-9\-]{0,61}[a-z0-9])?$`.
+- `ClusterConnection.spec.host` must be a valid hostname, IPv4 or IPv6 address.
 
-Before applying the CRDs, check existing resources against the new validation:
+Before the upgrade:
 
-- **Invalid `ClusterConnection.spec.host`:** Update to a valid hostname or IP address.
-- **Invalid `clusterRef`, `adminSecretRef`, or `passwordSecretRef` name or namespace:** If a same-namespace reference has an invalid `namespace` and a valid `name`, omit `namespace`. Otherwise, create a matching replacement Secret or `ClusterConnection` (in a matching Namespace if cross-namespace, ensuring a replacement `ClusterConnection`'s `adminSecretRef` is valid and the connection reaches `READY`) and update the reference on the existing resources in place before applying the CRDs; keep existing `Database`, `Schema`, `Role`, `Grant`, and `DefaultPrivilege` resources in place so deleting originals does not drop or revoke PostgreSQL objects.
+1. Fix each invalid `spec.host`.
 
-Then apply all six CRDs before upgrading:
+2. For an invalid reference in the same namespace with a valid `name`, remove `namespace`.
+   Otherwise, create a replacement Secret or `ClusterConnection` with a valid name and namespace, and update the reference in place.
+   A replacement `ClusterConnection` needs a valid `adminSecretRef` and must reach `READY`.
+   Do not delete and recreate `Database`, `Schema`, `Role`, `Grant` or `DefaultPrivilege` resources: a delete drops or revokes PostgreSQL objects.
 
-```bash
-kubectl apply --server-side --force-conflicts -f https://github.com/aboutbits/postgresql-operator/releases/download/v0.4.0/clusterconnections.postgresql.aboutbits.it-v1.yml
-kubectl apply --server-side --force-conflicts -f https://github.com/aboutbits/postgresql-operator/releases/download/v0.4.0/databases.postgresql.aboutbits.it-v1.yml
-kubectl apply --server-side --force-conflicts -f https://github.com/aboutbits/postgresql-operator/releases/download/v0.4.0/schemas.postgresql.aboutbits.it-v1.yml
-kubectl apply --server-side --force-conflicts -f https://github.com/aboutbits/postgresql-operator/releases/download/v0.4.0/roles.postgresql.aboutbits.it-v1.yml
-kubectl apply --server-side --force-conflicts -f https://github.com/aboutbits/postgresql-operator/releases/download/v0.4.0/grants.postgresql.aboutbits.it-v1.yml
-kubectl apply --server-side --force-conflicts -f https://github.com/aboutbits/postgresql-operator/releases/download/v0.4.0/defaultprivileges.postgresql.aboutbits.it-v1.yml
-```
+3. Apply all six CRDs:
+
+   ```bash
+   for crd in clusterconnections databases schemas roles grants defaultprivileges; do
+     kubectl apply --server-side --force-conflicts -f https://github.com/aboutbits/postgresql-operator/releases/download/v0.4.0/$crd.postgresql.aboutbits.it-v1.yml
+   done
+   ```
 
 ## 0.2.x to 0.3.0
 
-`0.3.0` adds a required, immutable `spec.database` field to `Schema` (previously, `Schema` always targeted the default database of its `ClusterConnection`).
+`0.3.0` adds a required, immutable `spec.database` to `Schema`.
 
-1. Apply the updated `Schema` CRD before upgrading:
+1. Apply the updated `Schema` CRD before the upgrade:
 
-```bash
-kubectl apply --server-side --force-conflicts -f https://github.com/aboutbits/postgresql-operator/releases/download/v0.3.0/schemas.postgresql.aboutbits.it-v1.yml
-```
+   ```bash
+   kubectl apply --server-side --force-conflicts -f https://github.com/aboutbits/postgresql-operator/releases/download/v0.3.0/schemas.postgresql.aboutbits.it-v1.yml
+   ```
 
-2. Update existing `Schema` resources created before `0.3.0` in place to set `spec.database` to the database containing the schema.
+2. On each existing `Schema`, set `spec.database` to the database that holds the schema: before `0.3.0`, that is the database of its `ClusterConnection`.
 
-> **Note:** If you prefer to recreate `Schema` resources instead of updating them in place, set `reclaimPolicy: Retain` and delete the old `Schema` resources before applying the CRD (deleting them afterward can fail finalizer removal while `spec.database` is missing), then reapply your manifests with `spec.database` set and restore your desired `reclaimPolicy`.
+To recreate the `Schema` resources instead: set `reclaimPolicy: Retain`, delete them before you apply the CRD (a later delete can get stuck on the finalizer), apply your manifests with `spec.database`, then restore your `reclaimPolicy`.
