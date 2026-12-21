@@ -21,7 +21,7 @@ quarkus:
       override-kubeconfig: true
       flavor: k3s
       # See https://github.com/dajudge/kindcontainer/blob/master/k8s-versions.json
-      api-version: 1.36.1
+      api-version: 1.35.0
   live-reload:
     instrumentation: true
   micrometer:
