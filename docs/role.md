@@ -6,7 +6,7 @@ The `Role` Custom Resource Definition (CRD) manages PostgreSQL roles (users).
 
 | Field                | Type          | Description                                                                         | Required | Mutable |
 |----------------------|---------------|-------------------------------------------------------------------------------------|----------|---------|
-| `clusterRef`         | `ResourceRef` | Reference to the `ClusterConnection` to use.                                        | Yes      | Yes     |
+| `clusterRef`         | `ResourceRef` | Reference to the `ClusterConnection` to use.                                        | Yes      | No      |
 | `name`               | `string`      | The name of the role to create in the database.                                     | Yes      | No      |
 | `comment`            | `string`      | A comment to add to the role.                                                       | No       | Yes     |
 | `passwordSecretRef`  | `ResourceRef` | Reference to a secret containing the password for the role to make it a LOGIN role. | No       | Yes     |

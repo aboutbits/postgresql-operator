@@ -1,6 +1,7 @@
 package it.aboutbits.postgresql.crd.extension;
 
 import com.fasterxml.jackson.annotation.JsonInclude;
+import io.fabric8.generator.annotation.Default;
 import io.fabric8.generator.annotation.Required;
 import io.fabric8.generator.annotation.ValidationRule;
 import it.aboutbits.postgresql.core.ReclaimPolicy;
@@ -15,6 +16,10 @@ import org.jspecify.annotations.Nullable;
 @NullMarked
 public class ExtensionSpec {
     @Required
+    @ValidationRule(
+            value = "self == oldSelf",
+            message =
+                    "The Extension clusterRef is immutable. Another ClusterConnection would leave the object on the old server without an owner: delete the Extension and create it again.")
     private ResourceRef clusterRef = new ResourceRef();
 
     /// The database in which the extension is installed. PostgreSQL installs an extension per database.
@@ -61,14 +66,16 @@ public class ExtensionSpec {
     /// (`CREATE EXTENSION ... CASCADE`).
     /// Only used when the Operator creates the extension. The required extensions get the default version and the
     /// `schema` of this extension, unless their control file sets a fixed schema, and no resource manages them.
+    @Default("false")
     private boolean createCascade = false;
 
     /// Whether the delete also drops the objects that depend on the extension (`DROP EXTENSION ... CASCADE`).
     /// Only used when `reclaimPolicy` is `Delete`.
     /// **Warning:** This drops, for example, every table column of a type of the extension.
+    @Default("false")
     private boolean dropCascade = false;
 
     /// Whether the extension should be retained or dropped when the [Extension] CR instance is deleted.
-    @io.fabric8.generator.annotation.Nullable
+    @Default("Retain")
     private ReclaimPolicy reclaimPolicy = ReclaimPolicy.RETAIN;
 }

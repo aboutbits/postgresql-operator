@@ -19,6 +19,9 @@ Up to `0.9.x`, `helm upgrade` does not update the CRDs: apply the listed CRDs fi
 | [The chart manages the CRDs](#crds-installed-and-upgraded-by-the-helm-chart) | You use the Helm chart | During (Before with `crds.enabled=false`) |
 | [Database names in the JDBC URL](#database-names-encoded-in-the-jdbc-url) | A `spec.database` contains `+`, `%` or `?` | After |
 | [Readiness check no longer connects to PostgreSQL](#readiness-check-no-longer-connects-to-postgresql) | You use the Pod readiness to watch PostgreSQL | Info |
+| [`clusterRef` is immutable](#clusterref-is-immutable) | You move resources to another `ClusterConnection` | Info |
+| [No line breaks in `Database` and `Role` names](#no-line-breaks-in-database-and-role-names) | You create such a name | Info |
+| [Defaults in the CRDs](#defaults-in-the-crds) | You set optional fields to `null` | Info |
 
 In short:
 
@@ -159,6 +162,23 @@ If a `spec.database` contains `+`, `%` or `?`, set it to the real database name 
 
 The phase of a `ClusterConnection` shows the result of its last connection only.
 The operator connects again when the `ClusterConnection` changes, when the operator starts, every 60 seconds after an error, and otherwise after at most 10 hours.
+
+### `clusterRef` is immutable
+
+`spec.clusterRef` of a `Database`, `Schema`, `Role`, `Grant`, `DefaultPrivilege` and `Extension` can no longer change, because the object would stay on the old server without an owner.
+To move such a resource to another `ClusterConnection`, delete it and create it again.
+The delete acts on the old server.
+A `Database`, `Schema` or `Extension` follows its `reclaimPolicy`: set `Retain` first to keep the object there.
+A `Role`, `Grant` or `DefaultPrivilege` has no `reclaimPolicy`: its delete drops the role or revokes the privileges on the old server.
+
+### No line breaks in `Database` and `Role` names
+
+`spec.name` of a new `Database` or `Role` must not contain `\r` or `\n`; PostgreSQL 19 refuses such names too.
+
+### Defaults in the CRDs
+
+The CRDs now declare the default of each optional field that has one, such as `reclaimPolicy: Retain`, `passwordEncryption: scram-sha-256`, the `Role` flags and the `Extension` cascade flags.
+`kubectl explain` and `kubectl get -o yaml` show them, and a `null` value gets the default.
 
 ## 0.8.x to 0.9.0
 

@@ -8,6 +8,7 @@ import io.fabric8.kubernetes.client.KubernetesClientException;
 import io.fabric8.kubernetes.client.dsl.Resource;
 import io.fabric8.kubernetes.client.dsl.base.PatchContext;
 import io.fabric8.kubernetes.client.dsl.base.PatchType;
+import it.aboutbits.postgresql.core.CRPhase;
 import it.aboutbits.postgresql.crd.clusterconnection.ClusterConnection;
 import it.aboutbits.postgresql.crd.database.Database;
 import it.aboutbits.postgresql.crd.defaultprivilege.DefaultPrivilege;
@@ -32,6 +33,42 @@ public final class TestUtil {
         deleteResource(kubernetesClient, Role.class);
         deleteResource(kubernetesClient, Database.class);
         deleteResource(kubernetesClient, ClusterConnection.class);
+    }
+
+    /// Points the [ClusterConnection] to a closed port, so that it goes to [CRPhase#ERROR], and every resource that
+    /// references it waits as [CRPhase#PENDING] at its next reconcile. The `clusterRef` of a resource is immutable,
+    /// so this is how a test makes the connection unavailable.
+    public static void breakClusterConnection(KubernetesClient kubernetesClient, ClusterConnection clusterConnection) {
+        setPortAndWait(kubernetesClient, clusterConnection, 1, CRPhase.ERROR);
+    }
+
+    /// Restores the port of a [ClusterConnection] that [#breakClusterConnection] changed, and waits until it is READY.
+    public static void restoreClusterConnection(
+            KubernetesClient kubernetesClient, ClusterConnection clusterConnection) {
+        setPortAndWait(
+                kubernetesClient, clusterConnection, clusterConnection.getSpec().getPort(), CRPhase.READY);
+    }
+
+    private static void setPortAndWait(
+            KubernetesClient kubernetesClient, ClusterConnection clusterConnection, int port, CRPhase phase) {
+        var resource = kubernetesClient
+                .resources(ClusterConnection.class)
+                .inNamespace(clusterConnection.getMetadata().getNamespace())
+                .withName(clusterConnection.getMetadata().getName());
+
+        resource.edit(c -> {
+            c.getSpec().setPort(port);
+            return c;
+        });
+
+        resource.waitUntilCondition(
+                c -> c != null
+                        && c.getStatus() != null
+                        && c.getStatus().getPhase() == phase
+                        && c.getStatus().getObservedGeneration()
+                                == c.getMetadata().getGeneration(),
+                10,
+                TimeUnit.SECONDS);
     }
 
     /// Deletes the [Database] resource and waits until it is gone; drops the PostgreSQL database only when its

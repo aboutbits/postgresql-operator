@@ -9,7 +9,7 @@ It does not install the package of an extension on the server, and it does not c
 
 | Field           | Type          | Description                                                                                                         | Required | Mutable |
 |-----------------|---------------|---------------------------------------------------------------------------------------------------------------------|----------|---------|
-| `clusterRef`    | `ResourceRef` | Reference to the `ClusterConnection` to use.                                                                        | Yes      | Yes     |
+| `clusterRef`    | `ResourceRef` | Reference to the `ClusterConnection` to use.                                                                        | Yes      | No      |
 | `database`      | `string`      | The name of the database in which the extension is installed.                                                       | Yes      | No      |
 | `name`          | `string`      | The name of the extension, as `pg_available_extensions` lists it.                                                   | Yes      | No      |
 | `schema`        | `string`      | The schema that contains the objects of the extension. See [Schema](#schema).                                       | No       | Yes     |
