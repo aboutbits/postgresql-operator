@@ -90,6 +90,12 @@ If your release uses Server-Side Apply (for example a release installed with Hel
 Before running a Server-Side Apply upgrade to `Recreate`, clear `rollingUpdate` on the live Deployment with `kubectl patch deployment postgresql-operator -n <namespace> --type=merge -p '{"spec":{"strategy":{"type":"Recreate","rollingUpdate":null}}}'` (keeps Server-Side Apply), or for Helm 4 pass `--server-side=false` on that upgrade (switches the release to client-side apply until `--server-side=true` is used again).
 The patch makes `kubectl-patch` a co-owner of `spec.strategy.type`, so pass `--force-conflicts` to a later Server-Side Apply upgrade (`helm upgrade` on Helm 4, or `kubectl apply --server-side`) that changes `operator.strategy.type`.
 
+### Database names encoded in the JDBC URL
+
+The operator now URL-encodes `spec.database` in the JDBC URL, so every name means the database with exactly that name.
+This only changes a `spec.database` with a `+`, `%` or `?`: up to `0.9.x`, pgJDBC read `+` as a space and `%XX` as the encoded character, and cut the name at the `?`.
+If a resource has such a name, set it to the real database name after the upgrade: edit `spec.database` of a `ClusterConnection` first, then delete a `Schema`, `Grant`, `DefaultPrivilege` or `Extension` and create it again, because their `spec.database` is immutable.
+
 ## 0.8.x to 0.9.0
 
 ### Before applying the new CRDs
