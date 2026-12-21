@@ -10,6 +10,7 @@ Up to `0.9.x`, `helm upgrade` does not update the CRDs: apply the listed CRDs fi
 
 | Change | Affects you if | When |
 | --- | --- | --- |
+| [Kubernetes 1.30 or later](#kubernetes-130-or-later) | You run Kubernetes 1.29 | Before |
 | [Values root `app` is now `operator`](#helm-values-root-renamed-from-app-to-operator) | You use the Helm chart | Before |
 | [Controller names start with `postgresql`](#controller-names-prefixed-with-postgresql) | You restrict controllers to namespaces | Before |
 | [RBAC changes](#rbac-changes) | You patch the chart with a post-renderer, or use a cross-namespace `adminSecretRef` | Before |
@@ -35,6 +36,12 @@ In short:
    - **Argo CD:** bump the chart version in the `Application` and sync; Argo CD needs no `--take-ownership`.
 
 3. Do the steps marked "After".
+
+### Kubernetes 1.30 or later
+
+`1.0.0` needs Kubernetes 1.30 or later, and the Helm chart refuses an older cluster.
+On 1.30 to 1.32, the feature gate `CRDValidationRatcheting` must stay on, which is the default: the CRDs use `optionalOldSelf`, which needs it.
+Upgrade the cluster before the operator.
 
 ### Helm values root renamed from `app` to `operator`
 

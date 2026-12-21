@@ -7,9 +7,9 @@ AboutBits PostgreSQL Operator is a Kubernetes operator that helps you manage Pos
 | Component      | Supported Versions |
 |----------------|--------------------|
 | **PostgreSQL** | 15, 16, 17, 18, 19 |
-| **Kubernetes** | 1.29+              |
+| **Kubernetes** | 1.30+              |
 
-> **Note:** Kubernetes 1.29+ is required due to the use of CRD CEL validations (GA in 1.29, Beta in 1.25). The Helm chart enforces `>=1.29.0-0`. Tests run against K3s 1.35.
+> **Note:** Kubernetes 1.30+ is required: the CRDs use CEL validations, and from 1.30 the API server lets an unchanged field that breaks a newer rule pass (validation ratcheting). The Helm chart enforces `>=1.30.0-0`. On Kubernetes 1.30 to 1.32, keep the feature gate `CRDValidationRatcheting` on, which is the default. Tests run against K3s 1.35.
 
 The admin role used by the operator does not need to be a superuser.  
 Managed services such as AWS RDS, Amazon Aurora, Google Cloud SQL, and Azure Database for PostgreSQL are supported.  
