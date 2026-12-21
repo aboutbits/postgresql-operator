@@ -12,6 +12,7 @@ Just upgrade and enjoy.
 `1.0.0` renames the top-level Helm values key from `app` to `operator` (for example `operator.image`, `operator.replicas`, `operator.resources`, `operator.envs`, `operator.affinity`, `operator.imagePullSecrets`, `operator.volumes`, and `operator.volumeMounts`).
 The `1.0.0` chart fails fast when the legacy `app` key is set, so move all entries under `app:` in your `values.yaml` (and any `--set app.*` flags) to `operator:` before upgrading.
 If you store overrides only in the Helm release (for example from earlier `--set` flags upgraded with `--reuse-values`), export them with `helm get values <release> -n <namespace> -o yaml > values.yaml`, rename `app:` to `operator:`, and pass the file to `helm upgrade --reset-values -f values.yaml`.
+Do not pass `--reuse-values` to this upgrade, even without overrides: Helm then reuses the `0.9.x` chart defaults, which sit under `app`, and the `1.0.0` chart fails with the rename error. Without overrides, run `helm upgrade --reset-values` instead.
 
 Before:
 
@@ -58,7 +59,7 @@ The operator Deployment now defaults to `strategy.type: Recreate` (configurable 
 
 If your release uses Server-Side Apply (for example a release installed with Helm 4 defaults, `helm upgrade --server-side=true`, Argo CD with `ServerSideApply=true`, or `kubectl apply --server-side`), Kubernetes rejects the switch from `RollingUpdate` to `Recreate` with `spec.strategy.rollingUpdate: Forbidden`, because Kubernetes defaulted `spec.strategy.rollingUpdate` on the live Deployment and Server-Side Apply does not drop unowned fields. The same error occurs when switching a `1.0.0` Server-Side Apply release from `operator.strategy.type: RollingUpdate` back to `Recreate`. Helm 3 releases (and Helm 4 upgrades of Helm 3 releases under `--server-side=auto`) clear `rollingUpdate` automatically via three-way strategic merge patch.
 
-Before running a Server-Side Apply upgrade to `Recreate`, clear `rollingUpdate` on the live Deployment with `kubectl patch deployment postgresql-operator -n <namespace> --type=merge -p '{"spec":{"strategy":{"type":"Recreate","rollingUpdate":null}}}'` (keeps Server-Side Apply), or for Helm 4 pass `--server-side=false` on that upgrade (switches the release to client-side apply until `--server-side=true` is used again), or keep `operator.strategy.type: RollingUpdate`.
+Before running a Server-Side Apply upgrade to `Recreate`, clear `rollingUpdate` on the live Deployment with `kubectl patch deployment postgresql-operator -n <namespace> --type=merge -p '{"spec":{"strategy":{"type":"Recreate","rollingUpdate":null}}}'` (keeps Server-Side Apply), or for Helm 4 pass `--server-side=false` on that upgrade (switches the release to client-side apply until `--server-side=true` is used again).
 
 ## 0.8.x to 0.9.0
 
