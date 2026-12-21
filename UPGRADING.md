@@ -60,6 +60,7 @@ The operator Deployment now defaults to `strategy.type: Recreate` (configurable 
 If your release uses Server-Side Apply (for example a release installed with Helm 4 defaults, `helm upgrade --server-side=true`, Argo CD with `ServerSideApply=true`, or `kubectl apply --server-side`), Kubernetes rejects the switch from `RollingUpdate` to `Recreate` with `spec.strategy.rollingUpdate: Forbidden`, because Kubernetes defaulted `spec.strategy.rollingUpdate` on the live Deployment and Server-Side Apply does not drop unowned fields. The same error occurs when switching a `1.0.0` Server-Side Apply release from `operator.strategy.type: RollingUpdate` back to `Recreate`. Helm 3 releases (and Helm 4 upgrades of Helm 3 releases under `--server-side=auto`) clear `rollingUpdate` automatically via three-way strategic merge patch.
 
 Before running a Server-Side Apply upgrade to `Recreate`, clear `rollingUpdate` on the live Deployment with `kubectl patch deployment postgresql-operator -n <namespace> --type=merge -p '{"spec":{"strategy":{"type":"Recreate","rollingUpdate":null}}}'` (keeps Server-Side Apply), or for Helm 4 pass `--server-side=false` on that upgrade (switches the release to client-side apply until `--server-side=true` is used again).
+The patch makes `kubectl-patch` a co-owner of `spec.strategy.type`, so pass `--force-conflicts` to a later Server-Side Apply upgrade (`helm upgrade` on Helm 4, or `kubectl apply --server-side`) that changes `operator.strategy.type`.
 
 ## 0.8.x to 0.9.0
 
