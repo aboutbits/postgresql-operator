@@ -16,7 +16,11 @@ Up to `1.0.0`, the operator wrote the password of a `Role`, or its `SCRAM-SHA-25
 `1.0.1` hides it in both cases, but old logs and etcd backups can still contain it.
 
 Search the operator logs from before the upgrade for `PASSWORD '`.
-For each `Role` that you find, put a new password into its Secret; the operator then sets it in PostgreSQL.
+After the upgrade, put a new password into the Secret of each `Role` that you find; the operator then sets it in PostgreSQL.
+If you no longer have all of these logs, do the same for every `Role` with a `passwordSecretRef`.
+
+When a `CREATE ROLE` or `ALTER ROLE` that sets a password fails, `status.message` and the log now show `Statement failed [sql=…, error=…]` instead of `SQL […]; …`.
+Update alerts or scripts that match the old text.
 
 ## 0.9.x to 1.0.0
 

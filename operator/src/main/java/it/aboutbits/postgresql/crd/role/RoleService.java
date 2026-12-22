@@ -251,7 +251,7 @@ public final class RoleService {
     ///
     /// jOOQ logs each statement at debug, and puts the whole statement into the message of its exception.
     /// Both contain the password or its verifier, because PostgreSQL accepts no bind values in these statements.
-    /// The reconciler writes the message to the status and the log, where more people can read it than the Secret.
+    /// A log and an error message can reach people who may not read the Secret.
     /// So jOOQ does not log this statement, and this method logs it with the hidden password instead.
     ///
     /// @param hiddenStatement the same statement, built with [#HIDDEN_PASSWORD]
@@ -285,11 +285,11 @@ public final class RoleService {
 
         if (containsPassword(reason, password)) {
             return new DataAccessException(
-                    "SQL [%s]; the error of the server contains the password, so it is not shown [sqlState=%s]"
+                    "Statement failed, the server error contains the password and is not shown [sql=%s, sqlState=%s]"
                             .formatted(hiddenSql, exception.sqlState()));
         }
 
-        return new DataAccessException("SQL [%s]; %s".formatted(hiddenSql, reason), cause);
+        return new DataAccessException("Statement failed [sql=%s, error=%s]".formatted(hiddenSql, reason), cause);
     }
 
     /// Finds the password itself, and the forms of `quote_literal`:

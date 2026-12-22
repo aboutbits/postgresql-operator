@@ -1359,7 +1359,7 @@ class RoleReconcilerTest {
             Role role, String expectedStatement, String expectedReason, LogCapture operatorLog) {
         assertThat(role.getStatus().getPhase()).isEqualTo(CRPhase.ERROR);
         assertThat(role.getStatus().getMessage())
-                .startsWith("SQL [%s".formatted(expectedStatement))
+                .startsWith("Statement failed [sql=%s".formatted(expectedStatement))
                 .contains("PASSWORD '***'", expectedReason)
                 .doesNotContain("secret'", PostgreSQLAuthenticationService.SCRAM_SHA_256_PREFIX);
 
@@ -1367,14 +1367,17 @@ class RoleReconcilerTest {
                 .filteredOn(logRecord -> mentions(logRecord, role.getMetadata().getName()))
                 .filteredOn(logRecord -> logRecord.getThrown() != null)
                 .isNotEmpty()
-                .allSatisfy(logRecord -> assertThat(logRecord.getThrown()).hasStackTraceContaining(expectedReason));
+                .allSatisfy(logRecord -> assertThat(logRecord.getThrown())
+                        .hasStackTraceContaining("[sql=%s".formatted(expectedStatement))
+                        .hasStackTraceContaining("PASSWORD '***'")
+                        .hasStackTraceContaining(expectedReason));
     }
 
     private static void assertPasswordNotLogged(LogCapture logCapture) {
         assertThat(logCapture.records()).isNotEmpty().allSatisfy(logRecord -> {
             var thrown = logRecord.getThrown();
 
-            assertThat(formattedMessage(logRecord) + (thrown != null ? stackTrace(thrown) : ""))
+            assertThat("%s%s".formatted(formattedMessage(logRecord), thrown != null ? stackTrace(thrown) : ""))
                     .doesNotContain("secret'", PostgreSQLAuthenticationService.SCRAM_SHA_256_PREFIX);
         });
     }
