@@ -1,12 +1,12 @@
 package it.aboutbits.postgresql.crd.role;
 
 import static org.assertj.core.api.Assertions.assertThatExceptionOfType;
+import static org.jooq.impl.DSL.using;
 
 import java.sql.SQLException;
 import org.jooq.DSLContext;
 import org.jooq.SQLDialect;
 import org.jooq.exception.DataAccessException;
-import org.jooq.impl.DSL;
 import org.jooq.tools.jdbc.MockConnection;
 import org.jspecify.annotations.NullMarked;
 import org.junit.jupiter.api.DisplayName;
@@ -17,7 +17,7 @@ import org.junit.jupiter.params.provider.CsvSource;
 @NullMarked
 class RoleServiceTest {
     private static final String ERROR_NOT_SHOWN =
-            "the error of the server contains the password, so it is not shown [sqlState=22023]";
+            "Statement failed, the server error contains the password and is not shown [sql=%s, sqlState=22023]";
 
     private final RoleService roleService = new RoleService();
 
@@ -35,11 +35,11 @@ class RoleServiceTest {
 
         assertThatExceptionOfType(DataAccessException.class)
                 .isThrownBy(() -> roleService.createRole(tx, spec, password))
-                .withMessage("SQL [create role \"app\" with LOGIN PASSWORD '***' INHERIT]; " + ERROR_NOT_SHOWN)
+                .withMessage(ERROR_NOT_SHOWN.formatted("create role \"app\" with LOGIN PASSWORD '***' INHERIT"))
                 .withNoCause();
         assertThatExceptionOfType(DataAccessException.class)
                 .isThrownBy(() -> roleService.alterRole(tx, spec, spec.getFlags(), true, true, password))
-                .withMessage("SQL [alter role \"app\" with PASSWORD '***']; " + ERROR_NOT_SHOWN)
+                .withMessage(ERROR_NOT_SHOWN.formatted("alter role \"app\" with PASSWORD '***'"))
                 .withNoCause();
     }
 
@@ -51,13 +51,13 @@ class RoleServiceTest {
         assertThatExceptionOfType(DataAccessException.class)
                 .isThrownBy(() -> roleService.createRole(tx, roleSpec(), "hunter2"))
                 .withMessage(
-                        "SQL [create role \"app\" with LOGIN PASSWORD '***' INHERIT]; ERROR: permission denied to create role")
+                        "Statement failed [sql=create role \"app\" with LOGIN PASSWORD '***' INHERIT, error=ERROR: permission denied to create role]")
                 .havingCause()
                 .isInstanceOf(SQLException.class);
     }
 
     private static DSLContext failingContext(String message) {
-        return DSL.using(
+        return using(
                 new MockConnection(_ -> {
                     throw new SQLException(message, "22023");
                 }),
