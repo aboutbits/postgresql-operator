@@ -1,5 +1,6 @@
 package it.aboutbits.postgresql.crd.role;
 
+import static it.aboutbits.postgresql._support.LogCapture.formattedMessage;
 import static it.aboutbits.postgresql._support.LogCapture.mentions;
 import static it.aboutbits.postgresql._support.testdata.base.TestDataCreator.randomKubernetesNameSuffix;
 import static it.aboutbits.postgresql._support.testdata.base.TestUtil.breakClusterConnection;
@@ -26,8 +27,11 @@ import it.aboutbits.postgresql._support.testdata.base.TestUtil;
 import it.aboutbits.postgresql._support.testdata.persisted.Given;
 import it.aboutbits.postgresql.core.CRPhase;
 import it.aboutbits.postgresql.core.CRStatus;
+import it.aboutbits.postgresql.core.PostgreSQLAuthenticationService;
 import it.aboutbits.postgresql.core.PostgreSQLContextFactory;
 import it.aboutbits.postgresql.core.ResourceRef;
+import java.io.PrintWriter;
+import java.io.StringWriter;
 import java.time.Duration;
 import java.time.OffsetDateTime;
 import java.time.ZoneOffset;
@@ -52,6 +56,7 @@ import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.Arguments;
+import org.junit.jupiter.params.provider.EnumSource;
 import org.junit.jupiter.params.provider.MethodSource;
 
 @QuarkusTest
@@ -606,6 +611,107 @@ class RoleReconcilerTest {
         assertThat(PostgreSQLPasswordVerifier.storedVerifier(dsl, roleName)).isNotEqualTo(previousVerifier);
         assertThat(PostgreSQLPasswordVerifier.passwordMatches(dsl, roleName, password))
                 .isTrue();
+    }
+
+    @ParameterizedTest
+    @EnumSource(PasswordEncryption.class)
+    @DisplayName("When CREATE ROLE fails, the status and the log should show the statement without the password")
+    void createRoleFails_hidesPasswordInStatusAndLog(PasswordEncryption passwordEncryption) {
+        // given
+        var clusterConnection = given.one().clusterConnection().returnFirst();
+        var secretRef = given.one().secretRef().withPassword("secret'create").returnFirst();
+
+        var flags = new RoleSpec.Flags();
+        flags.setInRole(List.of("test-role-that-does-not-exist"));
+
+        // when / then
+        try (var operatorLog = new LogCapture("it.aboutbits.postgresql");
+                var jooqLog = new LogCapture("org.jooq")) {
+            var role = given.one()
+                    .role()
+                    .withClusterConnectionName(clusterConnection.getMetadata().getName())
+                    .withPasswordSecretRef(secretRef)
+                    .withPasswordEncryption(passwordEncryption)
+                    .withFlags(flags)
+                    .returnFirst();
+
+            assertPasswordHidden(
+                    role, "create role", "role \"test-role-that-does-not-exist\" does not exist", operatorLog);
+            assertPasswordNotLogged(operatorLog);
+            assertPasswordNotLogged(jooqLog);
+        }
+    }
+
+    @ParameterizedTest
+    @EnumSource(PasswordEncryption.class)
+    @DisplayName("When ALTER ROLE fails, the status and the log should show the statement without the password")
+    void alterRoleFails_hidesPasswordInStatusAndLog(PasswordEncryption passwordEncryption) {
+        // given
+        var clusterConnection = given.one().clusterConnection().returnFirst();
+
+        var role = given.one()
+                .role()
+                .withClusterConnectionName(clusterConnection.getMetadata().getName())
+                .withPasswordSecretRef(given.one().secretRef().returnFirst())
+                .withPasswordEncryption(passwordEncryption)
+                .returnFirst();
+
+        assertThat(role.getStatus().getPhase()).isEqualTo(CRPhase.READY);
+
+        role.getSpec()
+                .setPasswordSecretRef(
+                        given.one().secretRef().withPassword("secret'alter").returnFirst());
+        role.getSpec().getFlags().setConnectionLimit(-2);
+
+        // when / then
+        try (var operatorLog = new LogCapture("it.aboutbits.postgresql");
+                var jooqLog = new LogCapture("org.jooq")) {
+            var erroredRole = applyRole(role);
+
+            assertPasswordHidden(erroredRole, "alter role", "invalid connection limit: -2", operatorLog);
+            assertPasswordNotLogged(operatorLog);
+            assertPasswordNotLogged(jooqLog);
+        }
+    }
+
+    @ParameterizedTest
+    @EnumSource(PasswordEncryption.class)
+    @DisplayName("When a password is set, the debug log should show the statement without the password")
+    void passwordIsSet_hidesPasswordInDebugLog(PasswordEncryption passwordEncryption) {
+        // given
+        var clusterConnection = given.one().clusterConnection().returnFirst();
+
+        try (var operatorLog = new LogCapture("it.aboutbits.postgresql");
+                var jooqLog = new LogCapture("org.jooq")) {
+            // when
+            var role = given.one()
+                    .role()
+                    .withClusterConnectionName(clusterConnection.getMetadata().getName())
+                    .withPasswordSecretRef(given.one()
+                            .secretRef()
+                            .withPassword("secret'create")
+                            .returnFirst())
+                    .withPasswordEncryption(passwordEncryption)
+                    .returnFirst();
+
+            assertThat(role.getStatus().getPhase()).isEqualTo(CRPhase.READY);
+
+            role.getSpec()
+                    .setPasswordSecretRef(
+                            given.one().secretRef().withPassword("secret'alter").returnFirst());
+
+            assertThat(applyRole(role).getStatus().getPhase()).isEqualTo(CRPhase.READY);
+
+            // then
+            var roleName = role.getSpec().getName();
+            assertThat(jooqLog.records())
+                    .extracting(LogCapture::formattedMessage)
+                    .contains(
+                            "Executing query: create role \"%s\" with LOGIN PASSWORD '***' INHERIT".formatted(roleName),
+                            "Executing query: alter role \"%s\" with PASSWORD '***'".formatted(roleName));
+            assertPasswordNotLogged(operatorLog);
+            assertPasswordNotLogged(jooqLog);
+        }
     }
 
     @Test
@@ -1247,6 +1353,36 @@ class RoleReconcilerTest {
                         PG_ROLES.ROLREPLICATION, (BiConsumer<RoleSpec.Flags, Boolean>) RoleSpec.Flags::setReplication),
                 Arguments.of(
                         PG_ROLES.ROLBYPASSRLS, (BiConsumer<RoleSpec.Flags, Boolean>) RoleSpec.Flags::setBypassrls));
+    }
+
+    private static void assertPasswordHidden(
+            Role role, String expectedStatement, String expectedReason, LogCapture operatorLog) {
+        assertThat(role.getStatus().getPhase()).isEqualTo(CRPhase.ERROR);
+        assertThat(role.getStatus().getMessage())
+                .startsWith("SQL [%s".formatted(expectedStatement))
+                .contains("PASSWORD '***'", expectedReason)
+                .doesNotContain("secret'", PostgreSQLAuthenticationService.SCRAM_SHA_256_PREFIX);
+
+        assertThat(operatorLog.records())
+                .filteredOn(logRecord -> mentions(logRecord, role.getMetadata().getName()))
+                .filteredOn(logRecord -> logRecord.getThrown() != null)
+                .isNotEmpty()
+                .allSatisfy(logRecord -> assertThat(logRecord.getThrown()).hasStackTraceContaining(expectedReason));
+    }
+
+    private static void assertPasswordNotLogged(LogCapture logCapture) {
+        assertThat(logCapture.records()).isNotEmpty().allSatisfy(logRecord -> {
+            var thrown = logRecord.getThrown();
+
+            assertThat(formattedMessage(logRecord) + (thrown != null ? stackTrace(thrown) : ""))
+                    .doesNotContain("secret'", PostgreSQLAuthenticationService.SCRAM_SHA_256_PREFIX);
+        });
+    }
+
+    private static String stackTrace(Throwable throwable) {
+        var writer = new StringWriter();
+        throwable.printStackTrace(new PrintWriter(writer));
+        return writer.toString();
     }
 
     private Role applyRole(Role role) {

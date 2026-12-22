@@ -25,9 +25,13 @@ import org.jooq.DSLContext;
 import org.jooq.Query;
 import org.jooq.QueryPart;
 import org.jooq.Record1;
+import org.jooq.exception.DataAccessException;
 import org.jooq.impl.DSL;
+import org.jooq.tools.LoggerListener;
 import org.jspecify.annotations.NullMarked;
 import org.jspecify.annotations.Nullable;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 
 /// Reads and writes PostgreSQL roles.
 ///
@@ -41,6 +45,12 @@ public final class RoleService {
     /// This is only a name for `shobj_description`, no `SELECT` on `pg_authid` is issued.
     private static final String ROLE_COMMENT_CATALOG = "pg_authid";
 
+    /// The logger that jOOQ uses for each other statement, so that one log category shows all of them.
+    private static final Logger JOOQ_LOGGER = LoggerFactory.getLogger(LoggerListener.class);
+
+    /// Replaces the password in each log and error message.
+    private static final String HIDDEN_PASSWORD = "***";
+
     public boolean roleExists(DSLContext tx, RoleSpec spec) {
         return tx.fetchExists(selectOne().from(PG_ROLES).where(PG_ROLES.ROLNAME.eq(spec.getName())));
     }
@@ -50,7 +60,12 @@ public final class RoleService {
         var flags = spec.getFlags();
         var comment = spec.getComment();
 
-        tx.execute(buildCreateRole(roleName, flags, password));
+        var createRole = buildCreateRole(roleName, flags, password);
+        if (password == null) {
+            tx.execute(createRole);
+        } else {
+            executeWithHiddenPassword(tx, createRole, buildCreateRole(roleName, flags, HIDDEN_PASSWORD), password);
+        }
 
         // Optional comment
         if (comment != null && !comment.isBlank()) {
@@ -75,8 +90,22 @@ public final class RoleService {
             boolean currentCanLogin,
             boolean changePassword,
             @Nullable String password) {
-        buildAlterRole(spec.getName(), spec.getFlags(), currentFlags, currentCanLogin, changePassword, password)
-                .ifPresent(tx::execute);
+        var roleName = spec.getName();
+        var flags = spec.getFlags();
+
+        var alterRole = buildAlterRole(roleName, flags, currentFlags, currentCanLogin, changePassword, password);
+        if (alterRole.isEmpty()) {
+            return;
+        }
+
+        if (!changePassword || password == null) {
+            tx.execute(alterRole.get());
+            return;
+        }
+
+        var hiddenAlterRole = buildAlterRole(roleName, flags, currentFlags, currentCanLogin, true, HIDDEN_PASSWORD)
+                .orElseThrow();
+        executeWithHiddenPassword(tx, alterRole.get(), hiddenAlterRole, password);
     }
 
     public void updateComment(DSLContext tx, RoleSpec spec) {
@@ -216,6 +245,64 @@ public final class RoleService {
 
     public void dropRole(DSLContext dsl, RoleSpec spec) {
         dsl.execute(query("drop role if exists {0}", role(spec.getName())));
+    }
+
+    /// Executes a statement that sets a password, and hides the password in the log and in the error message.
+    ///
+    /// jOOQ logs each statement at debug, and puts the whole statement into the message of its exception.
+    /// Both contain the password or its verifier, because PostgreSQL accepts no bind values in these statements.
+    /// The reconciler writes the message to the status and the log, where more people can read it than the Secret.
+    /// So jOOQ does not log this statement, and this method logs it with the hidden password instead.
+    ///
+    /// @param hiddenStatement the same statement, built with [#HIDDEN_PASSWORD]
+    /// @param password        the password literal in the statement
+    private static void executeWithHiddenPassword(
+            DSLContext tx, Query statement, Query hiddenStatement, String password) {
+        var hiddenSql = tx.renderInlined(hiddenStatement);
+
+        JOOQ_LOGGER.debug("Executing query: {}", hiddenSql);
+
+        try {
+            tx.configuration()
+                    .deriveSettings(settings -> settings.withExecuteLogging(false))
+                    .dsl()
+                    .execute(statement);
+        } catch (DataAccessException e) {
+            throw withHiddenPassword(e, hiddenSql, password);
+        }
+    }
+
+    /// The new exception keeps only the cause of the original exception, the error of PostgreSQL,
+    /// because a stack trace also prints the message of each cause.
+    ///
+    /// A password check on the server can repeat the password in its own error. That error is then left out.
+    /// To replace only the password in it is not safe: when the password is a normal word of the error,
+    /// such as the role name, the gap would reveal the password.
+    private static DataAccessException withHiddenPassword(
+            DataAccessException exception, String hiddenSql, String password) {
+        var cause = exception.getCause();
+        var reason = Objects.requireNonNullElse(cause != null ? cause.getMessage() : null, "unknown error");
+
+        if (containsPassword(reason, password)) {
+            return new DataAccessException(
+                    "SQL [%s]; the error of the server contains the password, so it is not shown [sqlState=%s]"
+                            .formatted(hiddenSql, exception.sqlState()));
+        }
+
+        return new DataAccessException("SQL [%s]; %s".formatted(hiddenSql, reason), cause);
+    }
+
+    /// Finds the password itself, and the forms of `quote_literal`:
+    /// each single quote doubled, and in an `E'...'` literal also each backslash.
+    private static boolean containsPassword(String text, String password) {
+        if (password.isEmpty()) {
+            return false;
+        }
+
+        var literal = password.replace("'", "''");
+        var escapeLiteral = literal.replace("\\", "\\\\");
+
+        return text.contains(password) || text.contains(literal) || text.contains(escapeLiteral);
     }
 
     /// Build: `CREATE ROLE <name> [ [ WITH ] option [ ... ] ]`
