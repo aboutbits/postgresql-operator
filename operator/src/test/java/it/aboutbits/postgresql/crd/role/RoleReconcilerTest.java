@@ -3,13 +3,13 @@ package it.aboutbits.postgresql.crd.role;
 import static it.aboutbits.postgresql._support.LogCapture.formattedMessage;
 import static it.aboutbits.postgresql._support.LogCapture.mentions;
 import static it.aboutbits.postgresql._support.testdata.base.TestDataCreator.randomKubernetesNameSuffix;
+import static it.aboutbits.postgresql._support.testdata.base.TestUtil.awaitAtMost;
 import static it.aboutbits.postgresql._support.testdata.base.TestUtil.breakClusterConnection;
 import static it.aboutbits.postgresql._support.testdata.base.TestUtil.deleteWithoutFinalizer;
 import static it.aboutbits.postgresql._support.testdata.base.TestUtil.restoreClusterConnection;
 import static it.aboutbits.postgresql.core.KubernetesService.SECRET_DATA_BASIC_AUTH_PASSWORD_KEY;
 import static it.aboutbits.postgresql.core.infrastructure.persistence.Tables.PG_ROLES;
 import static org.assertj.core.api.Assertions.assertThat;
-import static org.awaitility.Awaitility.await;
 import static org.jooq.impl.DSL.inline;
 import static org.jooq.impl.DSL.name;
 import static org.jooq.impl.DSL.query;
@@ -309,8 +309,7 @@ class RoleReconcilerTest {
 
         // then: password should match the initial one
         // Wait for password to match because reconciliation might take a bit
-        await().atMost(Duration.ofSeconds(5))
-                .pollInterval(Duration.ofMillis(100))
+        awaitAtMost(Duration.ofSeconds(5))
                 .until(() -> PostgreSQLPasswordVerifier.passwordMatches(
                         dsl, role.getSpec().getName(), initialPassword));
 
@@ -327,8 +326,7 @@ class RoleReconcilerTest {
                 .serverSideApply();
 
         // then: password should eventually match the new one
-        await().atMost(Duration.ofSeconds(5))
-                .pollInterval(Duration.ofMillis(100))
+        awaitAtMost(Duration.ofSeconds(5))
                 .until(() -> PostgreSQLPasswordVerifier.passwordMatches(
                         dsl, role.getSpec().getName(), newPassword));
     }
@@ -365,8 +363,7 @@ class RoleReconcilerTest {
         var dsl = postgreSQLContextFactory.getDSLContext(clusterConnection);
 
         // then: password should match the initial one
-        await().atMost(Duration.ofSeconds(5))
-                .pollInterval(Duration.ofMillis(100))
+        awaitAtMost(Duration.ofSeconds(5))
                 .until(() -> PostgreSQLPasswordVerifier.passwordMatches(
                         dsl, role.getSpec().getName(), initialPassword));
 
@@ -376,8 +373,7 @@ class RoleReconcilerTest {
         var updatedRole = applyRole(role);
 
         // then: password should eventually match the new one
-        await().atMost(Duration.ofSeconds(5))
-                .pollInterval(Duration.ofMillis(100))
+        awaitAtMost(Duration.ofSeconds(5))
                 .until(() -> PostgreSQLPasswordVerifier.passwordMatches(
                         dsl, updatedRole.getSpec().getName(), newPassword));
     }
@@ -1100,9 +1096,7 @@ class RoleReconcilerTest {
                 .delete();
 
         // then
-        await().atMost(Duration.ofSeconds(5))
-                .pollInterval(Duration.ofMillis(100))
-                .until(() -> !roleService.roleExists(dsl, role.getSpec()));
+        awaitAtMost(Duration.ofSeconds(5)).until(() -> !roleService.roleExists(dsl, role.getSpec()));
     }
 
     @Test
@@ -1186,9 +1180,7 @@ class RoleReconcilerTest {
                     });
 
                     // then
-                    await().atMost(Duration.ofSeconds(10))
-                            .pollInterval(Duration.ofMillis(100))
-                            .until(() -> roleResource.get() == null);
+                    awaitAtMost(Duration.ofSeconds(10)).until(() -> roleResource.get() == null);
 
                     assertThat(roleService.roleExists(dsl, role.getSpec())).isFalse();
                 } finally {

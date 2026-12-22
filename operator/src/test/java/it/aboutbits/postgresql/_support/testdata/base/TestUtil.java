@@ -20,6 +20,7 @@ import java.net.HttpURLConnection;
 import java.time.Duration;
 import java.util.Objects;
 import java.util.concurrent.TimeUnit;
+import org.awaitility.core.ConditionFactory;
 import org.jspecify.annotations.NullMarked;
 
 @NullMarked
@@ -81,20 +82,23 @@ public final class TestUtil {
 
         databaseResource.delete();
 
-        await().atMost(Duration.ofSeconds(10))
-                .pollInterval(Duration.ofMillis(100))
-                .until(() -> databaseResource.get() == null);
+        awaitAtMost(Duration.ofSeconds(10)).until(() -> databaseResource.get() == null);
+    }
+
+    /// Starts a wait for a condition that a test expects soon. It checks at once and then every 10 ms. By default,
+    /// Awaitility waits one poll interval before the first check, which adds up over all tests.
+    ///
+    /// The `timeout` costs time only when a test fails, so keep it high enough for a slow CI runner.
+    public static ConditionFactory awaitAtMost(Duration timeout) {
+        return await().atMost(timeout).pollDelay(Duration.ZERO).pollInterval(Duration.ofMillis(10));
     }
 
     public static void deleteResource(KubernetesClient kubernetesClient, Class<? extends HasMetadata> resourceClass) {
         // Async call to the Kubernetes API Server that triggers the Operator Controllers
         kubernetesClient.resources(resourceClass).delete();
 
-        // Wait for the Operator Controller to finish the CR cleanup. Without the zero poll delay, Awaitility waits one
-        // poll interval before the first check, also when there is nothing to delete.
-        await().atMost(Duration.ofSeconds(5))
-                .pollDelay(Duration.ZERO)
-                .pollInterval(Duration.ofMillis(10))
+        // Wait for the Operator Controller to finish the CR cleanup.
+        awaitAtMost(Duration.ofSeconds(5))
                 .until(() -> kubernetesClient
                         .resources(resourceClass)
                         .list()

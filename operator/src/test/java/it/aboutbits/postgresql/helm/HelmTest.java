@@ -1,8 +1,8 @@
 package it.aboutbits.postgresql.helm;
 
+import static it.aboutbits.postgresql._support.testdata.base.TestUtil.awaitAtMost;
 import static it.aboutbits.postgresql.core.Constants.CRD_GROUP;
 import static org.assertj.core.api.Assertions.assertThat;
-import static org.awaitility.Awaitility.await;
 import static org.junit.jupiter.api.Assumptions.assumeTrue;
 
 import io.fabric8.kubernetes.api.model.ConfigBuilder;
@@ -317,7 +317,7 @@ class HelmTest {
                         .isZero();
 
                 // 4. Verify that the deployment is created in Kubernetes
-                await().atMost(Duration.ofSeconds(10)).untilAsserted(() -> {
+                awaitAtMost(Duration.ofSeconds(10)).untilAsserted(() -> {
                     var deployment = kubernetesClient
                             .apps()
                             .deployments()
@@ -586,7 +586,7 @@ class HelmTest {
                             "Helm install failed with output:%n%s%n%s", installResult.stdout(), installResult.stderr())
                     .isZero();
 
-            await().atMost(Duration.ofSeconds(10)).untilAsserted(() -> {
+            awaitAtMost(Duration.ofSeconds(10)).untilAsserted(() -> {
                 var deployment = kubernetesClient
                         .apps()
                         .deployments()
