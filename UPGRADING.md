@@ -6,6 +6,18 @@ When you skip versions, follow every section between your current and your targe
 Always pass your values files (`-f` or `--values`) to `helm upgrade`.
 Up to `0.9.x`, `helm upgrade` does not update the CRDs: apply the listed CRDs first.
 
+## 1.0.0 to 1.0.1
+
+Up to `1.0.0`, the operator wrote the password of a `Role`, or its `SCRAM-SHA-256` verifier, in two cases:
+
+- A `CREATE ROLE` or `ALTER ROLE` that sets a password failed: to `status.message` of the `Role` and to its log.
+- The log level of `org.jooq` was `DEBUG` or `TRACE`: to its log for each such statement, also when it succeeded.
+
+`1.0.1` hides it in both cases, but old logs and etcd backups can still contain it.
+
+Search the operator logs from before the upgrade for `PASSWORD '`.
+For each `Role` that you find, put a new password into its Secret; the operator then sets it in PostgreSQL.
+
 ## 0.9.x to 1.0.0
 
 | Change | Affects you if | When |
