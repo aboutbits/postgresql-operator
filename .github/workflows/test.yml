@@ -103,8 +103,31 @@ jobs:
           :operator:test
           --fail-fast
           -Dquarkus.test.profile=test-pg${{ matrix.postgres-version }}
-      - name: Smoke test default Dev Services
-        if: matrix.postgres-version == 19
+
+  # The matrix uses the Compose files. This job checks the Dev Services of `application.yml`, which `make test` uses.
+  # It is a separate job, so that it runs next to the matrix and does not make the PostgreSQL 19 job the slowest one.
+  smoke-test:
+    name: Smoke test default Dev Services
+    runs-on: ubuntu-26.04
+    timeout-minutes: 5
+    needs:
+      - checks
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: aboutbits/github-actions-java/setup-with-gradle@v4
+        with:
+          java-version: ${{ env.JAVA_VERSION }}
+          cache-encryption-key: ${{ secrets.GRADLE_ENCRYPTION_KEY }}
+      # After setup-gradle on purpose: this layer must win over the stale copies in the job's own entry.
+      - name: Take the compiled output and dependencies from the Checks job
+        id: shared-gradle-layers
+        uses: ./.github/actions/shared-gradle-layers
+        with:
+          mode: restore
+      - name: Smoke test
         run: >-
           ./gradlew
           --console=colored
