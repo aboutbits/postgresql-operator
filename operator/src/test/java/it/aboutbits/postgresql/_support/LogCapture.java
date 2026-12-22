@@ -11,14 +11,19 @@ import java.util.logging.Logger;
 import org.jboss.logmanager.ExtLogRecord;
 import org.jspecify.annotations.NullMarked;
 
-/// Collects the log records of the logger of one class while it is open.
+/// Collects the log records of one logger while it is open.
 @NullMarked
 public final class LogCapture extends Handler implements AutoCloseable {
     private final Logger logger;
     private final List<LogRecord> records = new CopyOnWriteArrayList<>();
 
     public LogCapture(Class<?> loggerClass) {
-        logger = Logger.getLogger(loggerClass.getName());
+        this(loggerClass.getName());
+    }
+
+    /// The name of a package also collects the records of each logger below it.
+    public LogCapture(String loggerName) {
+        logger = Logger.getLogger(loggerName);
         logger.addHandler(this);
     }
 

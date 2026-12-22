@@ -6,6 +6,9 @@ quarkus:
     category:
       "org.jooq":
         level: DEBUG
+      # So that the tests also see a password in a debug line of the operator
+      "it.aboutbits.postgresql":
+        level: DEBUG
 
 test:
   # The major version of the Dev Services PostgreSQL, read by @EnabledIfConfig and the version-specific tests
