@@ -6,8 +6,8 @@ quarkus:
     category:
       "org.jooq":
         level: DEBUG
-      # So that the tests also see a password in a debug line of the operator
-      "it.aboutbits.postgresql":
+      # So that the Role tests also find a password in a debug line of this package
+      "it.aboutbits.postgresql.crd.role":
         level: DEBUG
 
 test:
