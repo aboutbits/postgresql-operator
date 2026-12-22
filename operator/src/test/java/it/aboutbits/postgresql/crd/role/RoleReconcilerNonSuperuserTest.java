@@ -1,10 +1,10 @@
 package it.aboutbits.postgresql.crd.role;
 
 import static it.aboutbits.postgresql._support.LogCapture.mentions;
+import static it.aboutbits.postgresql._support.testdata.base.TestUtil.awaitAtMost;
 import static it.aboutbits.postgresql._support.testdata.base.TestUtil.deleteWithoutFinalizer;
 import static it.aboutbits.postgresql.core.KubernetesService.SECRET_DATA_BASIC_AUTH_PASSWORD_KEY;
 import static org.assertj.core.api.Assertions.assertThat;
-import static org.awaitility.Awaitility.await;
 import static org.jooq.impl.DSL.role;
 
 import io.fabric8.kubernetes.api.model.SecretBuilder;
@@ -128,8 +128,7 @@ class RoleReconcilerNonSuperuserTest {
                 .serverSideApply();
 
         // then
-        await().atMost(Duration.ofSeconds(5))
-                .pollInterval(Duration.ofMillis(100))
+        awaitAtMost(Duration.ofSeconds(5))
                 .until(() -> PostgreSQLPasswordVerifier.passwordMatches(rootDsl, roleName, newPassword));
 
         // when: drop
@@ -141,9 +140,7 @@ class RoleReconcilerNonSuperuserTest {
                 .delete();
 
         // then
-        await().atMost(Duration.ofSeconds(5))
-                .pollInterval(Duration.ofMillis(100))
-                .until(() -> !roleService.roleExists(rootDsl, role.getSpec()));
+        awaitAtMost(Duration.ofSeconds(5)).until(() -> !roleService.roleExists(rootDsl, role.getSpec()));
     }
 
     @Test

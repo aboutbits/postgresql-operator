@@ -1,6 +1,7 @@
 package it.aboutbits.postgresql.crd.extension;
 
 import static it.aboutbits.postgresql._support.LogCapture.mentions;
+import static it.aboutbits.postgresql._support.testdata.base.TestUtil.awaitAtMost;
 import static it.aboutbits.postgresql._support.testdata.base.TestUtil.dropDatabase;
 import static it.aboutbits.postgresql.core.ReclaimPolicy.DELETE;
 import static it.aboutbits.postgresql.core.ReclaimPolicy.RETAIN;
@@ -517,6 +518,8 @@ class ExtensionReconcilerTest {
 
                 var resourceName = extension.getMetadata().getName();
 
+                // Not `awaitAtMost`: the assertion below covers every record, so the delay gives a second one time to
+                // arrive
                 await().atMost(Duration.ofSeconds(5))
                         .pollInterval(Duration.ofMillis(100))
                         .until(() -> records.stream().anyMatch(r -> mentions(r, resourceName)));
@@ -1490,9 +1493,7 @@ class ExtensionReconcilerTest {
     }
 
     private void waitUntilGone(Extension extension) {
-        await().atMost(Duration.ofSeconds(10))
-                .pollInterval(Duration.ofMillis(100))
-                .until(() -> getExtension(extension) == null);
+        awaitAtMost(Duration.ofSeconds(10)).until(() -> getExtension(extension) == null);
     }
 
     private @Nullable Extension getExtension(Extension extension) {

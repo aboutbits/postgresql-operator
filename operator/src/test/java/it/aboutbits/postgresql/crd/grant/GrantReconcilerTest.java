@@ -1,5 +1,6 @@
 package it.aboutbits.postgresql.crd.grant;
 
+import static it.aboutbits.postgresql._support.testdata.base.TestUtil.awaitAtMost;
 import static it.aboutbits.postgresql._support.testdata.base.TestUtil.breakClusterConnection;
 import static it.aboutbits.postgresql._support.testdata.base.TestUtil.deleteWithoutFinalizer;
 import static it.aboutbits.postgresql._support.testdata.base.TestUtil.dropDatabase;
@@ -4005,19 +4006,17 @@ class GrantReconcilerTest {
                 kubernetesClient.resources(Grant.class).resource(grant).delete();
 
                 // then: the delete waits, because PostgreSQL did not revoke the grant of the grantor role
-                await().atMost(Duration.ofSeconds(10))
-                        .pollInterval(Duration.ofMillis(100))
-                        .until(() -> {
-                            var deletingGrant = grants.get();
+                awaitAtMost(Duration.ofSeconds(10)).until(() -> {
+                    var deletingGrant = grants.get();
 
-                            return deletingGrant != null
-                                    && deletingGrant.getStatus() != null
-                                    && deletingGrant.getStatus().getMessage() != null
-                                    && deletingGrant
-                                            .getStatus()
-                                            .getMessage()
-                                            .startsWith("Deletion failed: Could not apply the listed privileges");
-                        });
+                    return deletingGrant != null
+                            && deletingGrant.getStatus() != null
+                            && deletingGrant.getStatus().getMessage() != null
+                            && deletingGrant
+                                    .getStatus()
+                                    .getMessage()
+                                    .startsWith("Deletion failed: Could not apply the listed privileges");
+                });
 
                 assertThat(Objects.requireNonNull(grants.get()).getStatus().getMessage())
                         .contains("[resource=%s/%s]"
@@ -5434,8 +5433,7 @@ class GrantReconcilerTest {
 
     /// The entries of the list that a log record with the given message start holds as its last parameter.
     private static List<String> loggedList(LogCapture logCapture, String messageStart) {
-        var logRecord = await().atMost(Duration.ofSeconds(5))
-                .pollInterval(Duration.ofMillis(100))
+        var logRecord = awaitAtMost(Duration.ofSeconds(5))
                 .until(
                         () -> logCapture.records().stream()
                                 .filter(r -> Objects.requireNonNullElse(r.getMessage(), "")
