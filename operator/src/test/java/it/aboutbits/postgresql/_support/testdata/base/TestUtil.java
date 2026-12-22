@@ -90,9 +90,11 @@ public final class TestUtil {
         // Async call to the Kubernetes API Server that triggers the Operator Controllers
         kubernetesClient.resources(resourceClass).delete();
 
-        // Wait for the Operator Controller to finish the CR cleanup
+        // Wait for the Operator Controller to finish the CR cleanup. Without the zero poll delay, Awaitility waits one
+        // poll interval before the first check, also when there is nothing to delete.
         await().atMost(Duration.ofSeconds(5))
-                .pollInterval(Duration.ofMillis(100))
+                .pollDelay(Duration.ZERO)
+                .pollInterval(Duration.ofMillis(10))
                 .until(() -> kubernetesClient
                         .resources(resourceClass)
                         .list()
